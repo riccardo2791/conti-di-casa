@@ -1,0 +1,26 @@
+# Stack per Portainer (Stacks > Add stack > Web editor oppure Repository)
+services:
+  conti:
+    # Immagine costruita da GitHub Actions (vedi .github/workflows/docker.yml).
+    image: ghcr.io/riccardo2791/conti-di-casa:latest
+    # In alternativa, per costruirla sul server dal repository, commenta "image" e usa:
+    # build: .
+    container_name: conti
+    restart: unless-stopped
+    ports:
+      - "8087:8080"            # http://IP-DEL-SERVER:8087
+    environment:
+      TZ: Europe/Rome
+      # utente:password separati da virgola. Obbligatoria; niente virgole nelle password
+      USERS: ${CONTI_USERS:?imposta CONTI_USERS}
+    volumes:
+      - conti_data:/data       # database SQLite e copie giornaliere: includilo nel backup restic
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  conti_data:
