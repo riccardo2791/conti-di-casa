@@ -89,7 +89,14 @@ for apk in ("conti-test.apk", "faketailscale-test.apk"):
 start()
 wait("Where is your server?")
 shot("1-address")
-adb("shell", "input", "text", "10.0.2.2:8087")
+for _ in range(5):           # the first start is slow: write again if the keyboard was not ready
+    tap("Address")
+    time.sleep(3)
+    adb("shell", "input", "text", "10.0.2.2:8087")
+    time.sleep(1)
+    if 'text="10.0.2.2:8087"' in screen():
+        break
+    adb("shell", "input", "keyevent", "MOVE_END", *["DEL"] * 20)
 tap("Connect")
 wait("Groceries", 90)
 shot("2-page")
