@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from export import export_xlsx
-from ledger import add_months, compute, days_in, quota, ym
+from ledger import account_balances, add_months, compute, days_in, quota, ym
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 DB_PATH = DATA / "conti.db"
@@ -90,9 +90,14 @@ CREATE TABLE IF NOT EXISTS transfers(
 CREATE TABLE IF NOT EXISTS accounts(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, balance INTEGER DEFAULT 0, note TEXT DEFAULT '',
   pos INTEGER DEFAULT 0, by_user TEXT DEFAULT '', at REAL);
+CREATE TABLE IF NOT EXISTS fixed_accounts(fixed INTEGER REFERENCES fixed ON DELETE CASCADE, month TEXT, account INTEGER REFERENCES accounts ON DELETE SET NULL, PRIMARY KEY(fixed,month));
+CREATE TABLE IF NOT EXISTS moves(
+  id INTEGER PRIMARY KEY, date TEXT NOT NULL, src INTEGER REFERENCES accounts ON DELETE SET NULL, dst INTEGER REFERENCES accounts ON DELETE SET NULL,
+  amount INTEGER NOT NULL, note TEXT DEFAULT '', by_user TEXT DEFAULT '', at REAL);
 CREATE INDEX IF NOT EXISTS tx_date ON tx(date);
 """
-TABLES = ("tx", "deposits", "extras", "transfers", "budgets", "categories", "fixed_amounts", "fixed", "terms", "people", "accounts", "settings")
+CORE_TABLES = ("tx", "deposits", "extras", "transfers", "budgets", "categories", "fixed_amounts", "fixed", "terms", "people", "accounts", "settings")
+TABLES = ("moves", "fixed_accounts") + CORE_TABLES
 
 
 class UserError(ValueError):
@@ -129,12 +134,20 @@ def init_db():
         # databases created before v2
         if "password" not in {r["name"] for r in con.execute("PRAGMA table_info(people)")}:
             con.execute("ALTER TABLE people ADD COLUMN password TEXT")
+        # before v2.1
+        for table in ("tx", "deposits", "extras"):
+            if "account" not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN account INTEGER REFERENCES accounts ON DELETE SET NULL")
         for old, new in (("conto", "account"), ("credito", "credit"), ("debito", "debt")):
             con.execute("UPDATE accounts SET kind=? WHERE kind=?", (new, old))
 
 
 def today():
     return dt.date.today()
+
+
+def now():
+    return time.time()
 
 
 def backup(path):
@@ -180,7 +193,7 @@ def restore(data):
         src = sqlite3.connect(tmp)
         try:
             kinds = {r[0]: r[1] for r in src.execute("SELECT name,type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
-            ok = src.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and set(TABLES) <= set(kinds) \
+            ok = src.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and set(CORE_TABLES) <= set(kinds) \
                 and not {"trigger", "view"} & set(kinds.values()) and src.execute("SELECT 1 FROM settings WHERE key='start'").fetchone()
             if not ok:
                 raise UserError("This file is not a copy made by this app")
@@ -277,6 +290,11 @@ def exists(con, table, i):
     return i
 
 
+def v_account(con, i):
+    """The account a movement goes through, or None when it must not touch any balance."""
+    return None if i is None else exists(con, "accounts", i)
+
+
 def next_pos(con, t):
     return con.execute(f"SELECT COALESCE(MAX(pos),-1)+1 n FROM {t}").fetchone()["n"]
 
@@ -347,8 +365,8 @@ def wipe(con):
 def setup(con, b):
     """Creates the ledger from the guided setup."""
     start = b.get("start")
-    now = ym(today())
-    if not is_month(start) or not now <= start <= add_months(now, 1):
+    month = ym(today())
+    if not is_month(start) or not month <= start <= add_months(month, 1):
         raise UserError("Invalid month")
     people, cats, fixed, accounts = (v_list(b.get(k)) for k in ("people", "categories", "fixed", "accounts"))
     if not people:
@@ -366,14 +384,17 @@ def setup(con, b):
         o = v_cents(c.get("opening", 0), "Already set aside", neg=True)
         con.execute("UPDATE categories SET opening=? WHERE id=?", (o, i))
         openings += o
+    boxes = []
+    for a in accounts:
+        boxes.append(save_account(con, None, a, ""))
+        money += -a["balance"] if a["kind"] == "debt" else a["balance"]
+    payer = b.get("fixed_account")
+    payer = boxes[v_int(payer, 0, len(boxes) - 1, "Paid from")] if payer is not None and boxes else None
     for f in fixed:
-        save_fixed(con, None, {**f, "from": start})
-        if start == now and today().day >= min(f["day"], days_in(now)):
+        save_fixed(con, None, {**f, "from": start, "account": payer})
+        if start == month and today().day >= min(f["day"], days_in(month)):
             charged += f["amount"]
     ids = [save_person(con, None, {**p, "from": start}) for p in people]
-    for a in accounts:
-        save_account(con, None, a, "")
-        money += -a["balance"] if a["kind"] == "debt" else a["balance"]
     # everything not set aside for a category is savings; what has already been charged this month has already left the accounts
     put(con, "savings", money - openings + charged)
     if not USERS:
@@ -386,7 +407,7 @@ def move_start(con, start):
     if not is_month(start) or start > add_months(ym(today()), 1) or start < add_months(ym(today()), -120):
         raise UserError("Invalid month")
     first = con.execute("SELECT MIN(d) m FROM (SELECT MIN(date) d FROM tx UNION ALL SELECT MIN(date) FROM deposits "
-                        "UNION ALL SELECT MIN(date) FROM extras UNION ALL SELECT MIN(date) FROM transfers)").fetchone()["m"]
+                        "UNION ALL SELECT MIN(date) FROM extras UNION ALL SELECT MIN(date) FROM transfers UNION ALL SELECT MIN(date) FROM moves)").fetchone()["m"]
     if first and start > first[:7]:
         raise UserError("There are movements before that month")
     for table, key in (("budgets", "cat"), ("fixed_amounts", "fixed"), ("terms", "person")):
@@ -421,7 +442,7 @@ def state(con, user, year=None):
     if s.get("empty"):
         return s
     a, b = f"{s['year']}-01-01", f"{s['year']}-12-31"
-    for t in ("tx", "deposits", "extras", "transfers"):
+    for t in ("tx", "deposits", "extras", "transfers", "moves"):
         s[t] = [dict(r) for r in con.execute(f"SELECT * FROM {t} WHERE date BETWEEN ? AND ? ORDER BY date DESC,id DESC", (a, b))]
     s["notes"] = [dict(r) for r in con.execute("SELECT note,cat,COUNT(*) n FROM tx WHERE note<>'' GROUP BY lower(note),cat ORDER BY n DESC LIMIT 300")]
     return s
@@ -444,7 +465,9 @@ def set_only(con, table, key, i, month, amount):
 
 def clean_entry(con, kind, b):
     f = {"date": v_date(con, b.get("date")), "note": v_text(b.get("note"), "Note", False, 120)}
-    f["amount"] = v_cents(b.get("amount"), zero=False, neg=kind != "transfers")   # negative = refund
+    f["amount"] = v_cents(b.get("amount"), zero=False, neg=kind not in ("transfers", "moves"))   # negative = refund
+    if kind != "transfers" and kind != "moves":
+        f["account"] = v_account(con, b.get("account"))
     if kind == "tx":
         f["cat"] = exists(con, "categories", b.get("cat"))
     elif kind == "deposits":
@@ -453,13 +476,17 @@ def clean_entry(con, kind, b):
         f["src"], f["dst"] = exists(con, "categories", b.get("src")), exists(con, "categories", b.get("dst"))
         if f["src"] == f["dst"]:
             raise UserError("Choose two different categories")
+    elif kind == "moves":
+        f["src"], f["dst"] = exists(con, "accounts", b.get("src")), exists(con, "accounts", b.get("dst"))
+        if f["src"] == f["dst"]:
+            raise UserError("Choose two different accounts")
     return f
 
 
 def save_entry(con, kind, i, b, user):
     f = clean_entry(con, kind, b)
     if i is None:
-        f.update(by_user=user, at=time.time())
+        f.update(by_user=user, at=now())
         q = f"INSERT INTO {kind}({','.join(f)}) VALUES({','.join('?' * len(f))})"
         return con.execute(q, tuple(f.values())).lastrowid
     exists(con, kind, i)
@@ -492,8 +519,14 @@ def save_fixed(con, i, b):
     if i is None:
         i = con.execute("INSERT INTO fixed(name,day,invest,pos) VALUES(?,?,?,?)", (*vals, next_pos(con, "fixed"))).lastrowid
         con.execute("INSERT INTO fixed_amounts VALUES(?,?,?)", (i, month, amount))
+        con.execute("INSERT INTO fixed_accounts VALUES(?,?,?)", (i, month, v_account(con, b.get("account"))))
         return i
     exists(con, "fixed", i)
+    if "account" in b:
+        account = v_account(con, b["account"])
+        old = con.execute("SELECT account FROM fixed_accounts WHERE fixed=? AND month<=? ORDER BY month DESC LIMIT 1", (i, month)).fetchone()
+        if (old["account"] if old else None) != account:
+            set_from(con, "fixed_accounts", "fixed", i, month, account)
     con.execute("UPDATE fixed SET name=?,day=?,invest=? WHERE id=?", (*vals, i))
     now = con.execute("SELECT amount FROM fixed_amounts WHERE fixed=? AND month<=? ORDER BY month DESC LIMIT 1", (i, month)).fetchone()
     if not now or now["amount"] != amount:
@@ -532,10 +565,15 @@ def save_account(con, i, b, user):
     kind = b.get("kind")
     if kind not in ("account", "credit", "debt"):
         raise UserError("Invalid request")
-    vals = (v_text(b.get("name")), kind, v_cents(b.get("balance"), "Balance", neg=True), v_text(b.get("note"), "Note", False, 120), user, time.time())
+    vals = [v_text(b.get("name")), kind, v_cents(b.get("balance"), "Balance", neg=True), v_text(b.get("note"), "Note", False, 120), user, now()]
     if i is None:
         return con.execute("INSERT INTO accounts(name,kind,balance,note,by_user,at,pos) VALUES(?,?,?,?,?,?,?)", (*vals, next_pos(con, "accounts"))).lastrowid
-    con.execute("UPDATE accounts SET name=?,kind=?,balance=?,note=?,by_user=?,at=? WHERE id=?", (*vals, exists(con, "accounts", i)))
+    exists(con, "accounts", i)
+    old = next(a for a in account_balances(con, today(), get(con, "start")) if a["id"] == i)
+    if (old["balance"], old["kind"]) == (vals[2], kind) and (old["name"], old["note"]) != (vals[0], vals[3]):
+        con.execute("UPDATE accounts SET name=?,note=? WHERE id=?", (vals[0], vals[3], i))      # just a new name: the balance keeps moving
+        return i
+    con.execute("UPDATE accounts SET name=?,kind=?,balance=?,note=?,by_user=?,at=? WHERE id=?", (*vals, i))
     return i
 
 
@@ -683,7 +721,7 @@ class H(BaseHTTPRequestHandler):
             if method == "PUT" and path == "/api/access":
                 set_access(con, self.body())
                 return self.done(con)
-            m = re.fullmatch(r"/api/(tx|deposits|extras|transfers|categories|fixed|people|accounts)(?:/(\d+))?", path)
+            m = re.fullmatch(r"/api/(tx|deposits|extras|transfers|moves|categories|fixed|people|accounts)(?:/(\d+))?", path)
             if m:
                 kind, i = m.group(1), int(m.group(2)) if m.group(2) else None
                 if method == "DELETE" and i:

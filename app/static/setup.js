@@ -1,7 +1,7 @@
 /* Guided setup: everything stays in the browser until the last step, then a single request creates the ledger. */
 const Setup=(()=>{
   const KEY='setup-draft';
-  const fresh=()=>({step:0,start:'',currency:LANG==='it'?'EUR':(Intl.DateTimeFormat().resolvedOptions().timeZone||'').startsWith('Europe/London')?'GBP':'EUR',goal:'20',bonus:'',access:'open',
+  const fresh=()=>({step:0,start:'',currency:LANG==='it'?'EUR':(Intl.DateTimeFormat().resolvedOptions().timeZone||'').startsWith('Europe/London')?'GBP':'EUR',goal:'20',bonus:'',access:'open',payer:'0',
     people:[person()],fixed:[],accounts:[{name:t('Bank account'),kind:'account',balance:''}],
     categories:[['Groceries',1,0],['Restaurants and bars',1,0],['Transport',0,0],['Home',0,0],['Health and personal care',0,0],['Subscriptions',0,0],['Gifts',0,0],['Leisure',0,0],['Holidays',0,1]].map(([n,core,fund])=>({name:t(n),budget:'',core:!!core,fund:!!fund,opening:''}))});
   const person=()=>({name:'',salary:'',months:'12',share:'100',password:''});
@@ -50,9 +50,9 @@ const Setup=(()=>{
     `<div class="sheet">${W.categories.map((c,i)=>`<div class="line"><input data-w="categories.${i}.name" value="${esc(c.name)}" aria-label="${t('Name')}" maxlength="80"><input class="num" inputmode="decimal" placeholder="0" data-w="categories.${i}.budget" value="${esc(c.budget)}" aria-label="${esc(t('Budget for {name}',{name:c.name}))}">${del('categories',i,c.name)}</div>`).join('')}</div>
     <div class="acts"><button data-new="categories">${t('Add category')}</button></div>
     <div class="sheet item" style="margin-top:14px">${inp('goal',W.goal,t('Savings goal in %'),{num:1})}<p class="small mut" style="margin:0">${t('Of all the salaries. The app tells you if the budget stays above it.')}</p></div>`]},
-  accounts(){return [t('Accounts and cash'),W.start===S.real_today.slice(0,7)?t('Write the balances as of today. They are updated by hand, and that is how the app notices a forgotten expense.'):t('Write the balances you expect on the first of the month: you can correct them that day. They are updated by hand, and that is how the app notices a forgotten expense.'),
+  accounts(){return [t('Accounts and cash'),W.start===S.real_today.slice(0,7)?t('Write the balances as of today. From then on they follow what you record, and when they differ from the real ones a movement is missing.'):t('Write the balances you expect on the first of the month: you can correct them that day. From then on they follow what you record, and when they differ from the real ones a movement is missing.'),
     W.accounts.map((a,i)=>`<div class="sheet item"><div class="top">${inp(`accounts.${i}.name`,a.name,t('Name'))}${del('accounts',i,a.name)}</div><div class="grid">${sel(`accounts.${i}.kind`,a.kind,t('Type'),KINDS())}${inp(`accounts.${i}.balance`,a.balance,t('Balance'),{num:1})}</div></div>`).join('')
-    +`<button data-new="accounts">${t('Add account')}</button>
+    +`<button data-new="accounts">${t('Add account')}</button>${W.fixed.length&&W.accounts.length?`<div class="sheet item" style="margin-top:14px">${sel('payer',W.accounts[W.payer]?W.payer:'0',t('Fixed costs are paid from'),W.accounts.map((a,i)=>[i,a.name||'…']))}<p class="small mut" style="margin:0">${t('You can set a different account for each one later.')}</p></div>`:''}
     <details class="sheet" style="margin-top:14px" ${W.categories.some(c=>c.opening)?'open':''}><summary>${t('Money already set aside for a category')}</summary><p class="small mut pad" style="margin:0;padding-top:0">${t('For example what you have already saved for holidays. Everything else in the accounts counts as savings.')}</p>
     ${W.categories.map((c,i)=>`<div class="line" style="grid-template-columns:minmax(0,1fr) 128px"><label for="o${i}">${esc(c.name)}</label><input id="o${i}" class="num" inputmode="decimal" placeholder="0" data-w="categories.${i}.opening" value="${esc(c.opening)}"></div>`).join('')}</details>`]},
   access(){return [t('Who can open the app?'),t('It can be changed at any time from Budget.'),
@@ -92,7 +92,7 @@ const Setup=(()=>{
   async function finish(btn){
     btn.disabled=true;
     try{
-      await api('/api/setup','POST',{start:W.start,currency:W.currency,goal:+W.goal,bonus:amt(W.bonus),access:W.access,
+      await api('/api/setup','POST',{start:W.start,currency:W.currency,goal:+W.goal,bonus:amt(W.bonus),access:W.access,fixed_account:W.accounts.length?(W.accounts[W.payer]?+W.payer:0):null,
         people:W.people.map(p=>({name:p.name,salary:amt(p.salary),months:+p.months,share:pct(p.share),...(W.access==='password'?{password:p.password}:{})})),
         fixed:W.fixed.map(f=>({name:f.name,amount:amt(f.amount),day:+f.day,invest:!!f.invest})),
         categories:W.categories.map(c=>({name:c.name,budget:amt(c.budget),core:c.core,fund:c.fund,opening:amt(c.opening)})),

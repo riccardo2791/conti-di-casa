@@ -71,7 +71,7 @@ Once a day the app writes a consistent copy to `backup/conti-YYYY-MM-DD.db` in t
 - **Balance as of today** = accounts − savings − fixed costs still to be charged − budget of the days left.
 - When everything is recorded, the balance as of today equals the sum of what is left in the categories. The difference is what is **to reconcile**.
 
-Account balances do not move when you add an expense: you update them by hand, and that is how a forgotten expense shows up.
+Each movement can name the account it goes through, and fixed costs the account they are paid from: the balance follows by itself. Now and then, open an account and write the real balance: from that moment on it is the new reference, and if it differs from the expected one a movement is missing. Movements dated before the last check do not change the balance, because they are already part of it.
 
 ## API
 
@@ -80,9 +80,9 @@ Amounts are in cents, dates are `YYYY-MM-DD`. With passwords use Basic authentic
 | Method | Path | Use |
 |---|---|---|
 | GET | `/api/state?year=2030` | everything: leftovers, balances, movements of the year |
-| POST | `/api/tx` `{"date","cat","amount","note"}` | add an expense (negative = refund) |
-| POST | `/api/deposits` `{"date","person","amount","note"}` | add a deposit |
-| POST | `/api/extras`, `/api/transfers` | one-off, transfer between categories |
+| POST | `/api/tx` `{"date","cat","amount","note","account"}` | add an expense (negative = refund); `account` is optional |
+| POST | `/api/deposits` `{"date","person","amount","note","account"}` | add a deposit |
+| POST | `/api/extras`, `/api/transfers`, `/api/moves` | one-off, transfer between categories, move between accounts |
 | POST | `/api/categories`, `/api/fixed`, `/api/people`, `/api/accounts` | add to the plan |
 | PUT, DELETE | `/api/<kind>/<id>` | edit, delete |
 | GET | `/api/export.xlsx?year=2030&lang=en` | Excel export |

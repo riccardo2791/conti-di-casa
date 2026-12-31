@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.1.0 — 2026-12-31
+- Expenses, deposits and one-offs can name the account: its balance follows by itself
+- Fixed costs can name the account they are paid from
+- Moves between accounts (withdrawals, top-ups)
+
 ## v2.0.0 — 2026-12-31
 - Guided setup on first start: people and income, fixed costs, categories, accounts, access
 - Everything from the setup can be edited later, including people, currency, first month and starting savings

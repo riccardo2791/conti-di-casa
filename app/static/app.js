@@ -62,12 +62,13 @@ function remember(n){who=n;try{localStorage.setItem('who',n)}catch{}if(S)S.me=n}
 function toast(m){const b=$('toast');b.textContent=m;b.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>b.classList.remove('on'),3500)}
 const cat=id=>S.cats.find(c=>c.id===id)||{name:'?'};
 const per=id=>S.people.find(c=>c.id===id)||{name:'?'};
+const box=id=>S.accounts.find(a=>a.id===id);
 const live=()=>S.cats.filter(c=>!c.archived);
 const curYear=()=>+S.month.slice(0,4);
 
 /* ---------------------------------------------------------------- views */
 const NAV=()=>({today:t('Today'),movements:t('Movements'),trends:t('Trends'),accounts:t('Accounts'),budget:t('Budget')});
-const ADD=()=>({tx:t('Add expense'),deposits:t('Add deposit'),extras:t('Add one-off'),transfers:t('Move leftover')});
+const ADD=()=>({tx:t('Add expense'),deposits:t('Add deposit'),extras:t('Add one-off'),transfers:t('Move leftover'),moves:t('Move money')});
 function render(){
   $('nav').hidden=!!S.empty;$('add').hidden=!!S.empty||view==='budget';
   if(S.empty){Setup.render();return}
@@ -107,8 +108,8 @@ movements(){
   if(mon===null||mon!==''&&!ms.includes(mon))mon=ms[0]??'';
   let L=S[seg].filter(x=>!mon||x.date.startsWith(mon));
   if(seg==='tx'&&fcat)L=L.filter(x=>x.cat===+fcat);
-  const segs=[['tx',t('Expenses')],['deposits',t('Deposits')],['extras',t('One-offs')],['transfers',t('Transfers')]];
-  const what=x=>seg==='tx'?cat(x.cat).name:seg==='deposits'?per(x.person).name:seg==='extras'?t('One-off'):t('{a} to {b}',{a:cat(x.src).name,b:cat(x.dst).name});
+  const segs=[['tx',t('Expenses')],['deposits',t('Deposits')],['extras',t('One-offs')],['transfers',t('Transfers')],['moves',t('Between accounts')]];
+  const what=x=>seg==='tx'?cat(x.cat).name:seg==='deposits'?per(x.person).name:seg==='extras'?t('One-off'):seg==='moves'?t('{a} to {b}',{a:box(x.src)?.name??'?',b:box(x.dst)?.name??'?'}):t('{a} to {b}',{a:cat(x.src).name,b:cat(x.dst).name});
   let h=`<div class="seg">${segs.map(([k,n])=>`<button data-seg="${k}" aria-pressed="${seg===k}">${n}</button>`).join('')}</div>
   <div class="two"><select id="fmon" aria-label="${t('Month')}"><option value="">${t('All of {year}',{year:S.year})}</option>${ms.map(m=>`<option value="${m}" ${m===mon?'selected':''}>${mname(m)}</option>`).join('')}</select>
   ${seg==='tx'?`<select id="fcat" aria-label="${t('Category')}"><option value="">${t('All categories')}</option>${S.cats.map(c=>`<option value="${c.id}" ${+fcat===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select>`:yearSel()}</div>`;
@@ -119,11 +120,12 @@ movements(){
   }
   if(seg==='extras')h+=`<p class="small mut">${t('Costs outside the budget, paid with the savings, and extra income such as interest.')}</p>`;
   if(seg==='transfers')h+=`<p class="small mut">${t('They move leftovers from one category to another, without changing the monthly budgets.')}</p>`;
+  if(seg==='moves')h+=`<p class="small mut">${t('Withdrawals, top-ups and other moves between your accounts: they are neither income nor expenses.')}</p>`;
   if(!L.length)return h+`<div class="sheet pad" style="margin-top:12px">${t('Nothing here yet. Use the button below to add.')}</div>`;
   h+=`<div class="sheet" style="margin-top:12px"><div class="row sum"><span>${L.length===1?t('1 movement'):t('{n} movements',{n:L.length})}</span><span class="amt">${eur(sum(L.map(x=>x.amount)))}</span></div></div>`;
   let last='';const G=[];
   for(const x of L){if(x.date!==last){G.push([x.date,[]]);last=x.date}G.at(-1)[1].push(x)}
-  return h+G.map(([d,xs])=>`<h2>${cap(dlong(d))}</h2><div class="sheet">${xs.map(x=>`<button class="row" data-edit="${x.id}"><b>${esc(x.note||what(x))}</b><span class="amt">${eur(x.amount)}</span><span class="sub"><span>${x.note?esc(what(x)):''}</span><span>${esc(cap(x.by_user))}</span></span></button>`).join('')}</div>`).join('');
+  return h+G.map(([d,xs])=>`<h2>${cap(dlong(d))}</h2><div class="sheet">${xs.map(x=>`<button class="row" data-edit="${x.id}"><b>${esc(x.note||what(x))}</b><span class="amt">${eur(x.amount)}</span><span class="sub"><span>${esc([x.note?what(x):'',box(x.account)?.name].filter(Boolean).join(', '))}</span><span>${esc(cap(x.by_user))}</span></span></button>`).join('')}</div>`).join('');
 },
 trends(){
   const a=S.actual,upto=S.year<curYear()?12:S.year>curYear()?0:+S.month.slice(5);
@@ -142,7 +144,7 @@ trends(){
 accounts(){
   const b=S.balance,ok=Math.abs(b.check)<100,kinds=Object.fromEntries(KINDS());
   return `<div class="sheet">${S.accounts.map(a=>`<button class="row" data-acc="${a.id}"><b>${esc(a.name)}${a.kind==='account'?'':`<span class="tag">${kinds[a.kind]}</span>`}</b><span class="amt">${eur(a.kind==='debt'?-a.balance:a.balance)}</span><span class="sub"><span>${esc(a.note)}</span><span>${ago(a.at)}</span></span></button>`).join('')}
-  ${SUM(t('Total'),b.money)}</div>
+  ${SUM(t('Total'),b.money)}</div>${S.accounts.length>1?`<div class="acts"><button data-act="money">${t('Move money')}</button></div>`:''}
   <div class="note ${ok?'':'bad'}" style="margin-top:14px"><b>${ok?t('The accounts reconcile'):t('To reconcile: {a}',{a:eur(b.check)})}</b><p class="small" style="margin-bottom:0">${ok?(b.check?t('Difference of {a} between the money in the accounts and what the movements say.',{a:eur(b.check)}):t('The money in the accounts matches the movements recorded.')):b.check<0?t('There is less money than the movements say. Update the balances, then look for an expense that was not recorded.'):t('There is more money than the movements say. Update the balances, then look for a deposit that was not recorded.')}</p>${b.check?`<button data-act="balance" style="margin-top:10px">${t('Write off the difference')}</button>`:''}</div>
   <h2>${t('What can really be spent')}</h2><div class="sheet">
   ${R(t('Total in the accounts'),b.money)}${R(t('Savings put aside'),-b.savings,`<span>${t('Starting savings plus deposits, minus the budgets of the months started')}</span>`)}
@@ -150,7 +152,7 @@ accounts(){
   ${SUM(t('Balance after fixed costs'),b.after_fixed)}${R(t('Budget of the days left this month'),-b.to_mature)}
   ${SUM(t('Balance as of today'),b.today)}
   ${R(t('Left in all categories'),b.residuals,`<span>${t('If everything is recorded it equals the balance as of today')}</span>`)}</div>
-  ${S.fixed.some(f=>f.amount)?`<h2>${t('Fixed costs in {month}',{month:mname(S.month)})}</h2><div class="sheet">${S.fixed.filter(f=>f.amount).map(f=>`<div class="row"><span>${esc(f.name)}</span><span class="amt">${eur(f.amount)}</span><span class="sub">${f.paid?t('Charged on day {d}',{d:f.day}):t('Due on day {d}',{d:f.day})}</span></div>`).join('')}</div>`:''}`;
+  ${S.fixed.some(f=>f.amount)?`<h2>${t('Fixed costs in {month}',{month:mname(S.month)})}</h2><div class="sheet">${S.fixed.filter(f=>f.amount).map(f=>`<div class="row"><span>${esc(f.name)}</span><span class="amt">${eur(f.amount)}</span><span class="sub"><span>${f.paid?t('Charged on day {d}',{d:f.day}):t('Due on day {d}',{d:f.day})}</span><span>${esc(box(f.account)?.name||'')}</span></span></div>`).join('')}</div>`:''}`;
 },
 budget(){
   const a=S.annual,ok=a.saving_pct>=a.goal,tb=sum(live().map(c=>c.budget)),old=S.cats.filter(c=>c.archived);
@@ -160,7 +162,7 @@ budget(){
   <h2>${t('Categories')}</h2><div class="sheet">${live().map(c=>`<button class="row" data-bcat="${c.id}"><b>${esc(c.name)}${c.core?`<span class="tag">${t('everyday')}</span>`:''}${c.fund?`<span class="tag">${t('fund')}</span>`:''}</b><span class="amt">${eur0(c.budget)}</span></button>`).join('')}
   <div class="row sum"><span>${t('Total per month')}</span><span class="amt">${eur0(tb)}</span></div></div><div class="acts"><button data-act="newcat">${t('Add category')}</button><button data-act="move">${t('Move leftover')}</button></div>
   ${old.length?`<details class="sheet" style="margin-top:12px"><summary>${t('Archived categories')}</summary>${old.map(c=>`<button class="row" data-bcat="${c.id}"><b>${esc(c.name)}</b><span class="amt">${eur0(c.end)}</span></button>`).join('')}</details>`:''}
-  <h2>${t('Fixed costs')}</h2><div class="sheet">${S.fixed.filter(f=>f.amount||sum(f.year.plan)).map(f=>`<button class="row" data-fix="${f.id}"><b>${esc(f.name)}${f.invest?`<span class="tag">${t('investment')}</span>`:''}</b><span class="amt">${eur(f.amount)}</span><span class="sub"><span>${t('Day {d}',{d:f.day})}</span><span>${S.year}: ${eur0(sum(f.year.plan))}</span></span></button>`).join('')||`<div class="pad mut">${t('No fixed costs.')}</div>`}</div><div class="acts"><button data-act="newfix">${t('Add fixed cost')}</button></div>
+  <h2>${t('Fixed costs')}</h2><div class="sheet">${S.fixed.filter(f=>f.amount||sum(f.year.plan)).map(f=>`<button class="row" data-fix="${f.id}"><b>${esc(f.name)}${f.invest?`<span class="tag">${t('investment')}</span>`:''}</b><span class="amt">${eur(f.amount)}</span><span class="sub"><span>${t('Day {d}',{d:f.day})}${box(f.account)?', '+esc(box(f.account).name):''}</span><span>${S.year}: ${eur0(sum(f.year.plan))}</span></span></button>`).join('')||`<div class="pad mut">${t('No fixed costs.')}</div>`}</div><div class="acts"><button data-act="newfix">${t('Add fixed cost')}</button></div>
   <h2>${t('People and income')}</h2><div class="sheet">${S.people.map(p=>{const x=p.terms;return x?`<button class="row" data-per="${p.id}"><b>${esc(p.name)}</b><span class="amt">${eur0(x.quota)}</span><span class="sub"><span>${t('{a} for {n} salaries, {p}% shared',{a:eur0(x.salary),n:x.months,p:nf0.format(x.share)})}</span></span></button>`:''}).join('')}</div><div class="acts"><button data-act="newper">${t('Add person')}</button></div>
   <h2>${t('Plan for {year}',{year:S.year})}</h2><div class="sheet">${R(t('Paid into the shared account'),a.common)}${a.bonus?R(t('Other income'),a.bonus):''}${R(t('Budget and fixed costs'),-a.plan_total)}
   ${SUM(t('Left over'),a.margin)}${a.invest?R(t('Investments'),a.invest)+SUM(t('Savings'),a.saving):''}${a.personal?R(t('Salaries that stay personal'),a.personal):''}</div>
@@ -170,7 +172,7 @@ budget(){
   <h2>${t('Data')}</h2><div class="sheet pad"><p>${t('Export {year} to Excel, or download a copy of everything to keep safe.',{year:S.year})}</p><div class="acts"><a class="btn" href="/api/export.xlsx?year=${S.year}&lang=${LANG}" download>${t('Export to Excel')}</a><a class="btn" href="/api/backup" download>${t('Download a copy')}</a><button data-act="restore">${t('Restore a copy')}</button><button class="danger" data-act="reset">${t('Start over')}</button></div></div>`;
 }};
 const yearSel=()=>`<select id="fyear" aria-label="${t('Year')}">${S.years.map(y=>`<option ${y===S.year?'selected':''}>${y}</option>`).join('')}</select>`;
-function ago(x){if(!x)return'';const d=Math.floor((Date.now()/1000-x)/86400);return d<1?t('Updated today'):d===1?t('Updated yesterday'):t('Updated {n} days ago',{n:d})}
+function ago(x){if(!x)return'';const d=Math.floor((Date.now()/1000-x)/86400);return d<1?t('Checked today'):d===1?t('Checked yesterday'):t('Checked {n} days ago',{n:d})}
 function table(){
   const N=[...Array(12).keys()],ix=N.filter(i=>S.year+'-'+String(i+1).padStart(2,'0')>=S.start),tr=(n,v,h)=>`<tr${h?' style="font-weight:700"':''}><td>${esc(n)}</td>${ix.map(i=>`<td>${v[i]?nf.format(v[i]/100):'–'}</td>`).join('')}<td><b>${nf.format(sum(v)/100)}</b></td></tr>`;
   const spent=N.map(i=>sum(S.cats.map(c=>c.year.spent[i]))),fx=N.map(i=>sum(S.fixed.map(f=>f.year.paid[i])));
@@ -211,11 +213,20 @@ function charts(){
 }
 
 /* ---------------------------------------------------------------- windows */
-/* field: {k,l,t,v,hint}; t = amount text password date number check opts select months */
+/* account choice: "" = leave the balances alone */
+const boxOpts=()=>[...S.accounts.map(a=>[String(a.id),a.name]),['',t('No account')]];
+const lastBox=k=>{let v=null;try{v=localStorage.getItem('account-'+k)}catch{}return v!==null&&(v===''||box(+v))?v:S.accounts.length===1?String(S.accounts[0].id):undefined};
+const boxField=(k,l,x)=>({k:'account',l,t:'opts',o:boxOpts(),v:x?String(x.account??''):lastBox(k),live:x?null:o=>{
+  const a=box(+o.account),amt=parseAmount(o.amount??'');if(!a)return o.account===''?t('The balances do not change.'):'';
+  if(o.date&&o.date<a.checked)return t('The balance does not change: you checked it on {date}, after this movement.',{date:dlong(a.checked)});
+  if(!amt)return t('Balance {a}',{a:eur(a.balance)});
+  const d=(k==='deposits'?amt:-amt)*(a.kind==='debt'?-1:1);return t('Balance from {a} to {b}',{a:eur(a.balance),b:eur(a.balance+d)})}});
+const setBox=(k,o)=>{try{localStorage.setItem('account-'+k,o.account)}catch{}o.account=o.account?+o.account:null};
+/* field: {k,l,t,v,hint,live}; t = amount text password date number check opts select months */
 function form({title,intro='',fields,ok=t('Save'),save,del,delText=t('Delete')}){
   const D=$('dlg');
   const F=f=>{
-    const id='f-'+f.k,h=f.hint?`<div class="hint">${f.hint}</div>`:'';
+    const id='f-'+f.k,h=(f.hint?`<div class="hint">${f.hint}</div>`:'')+(f.live?`<div class="hint" data-live="${f.k}" role="status"></div>`:'');
     if(f.t==='amount')return `<div class="f"><label for="${id}">${f.l}</label><div class="amount"><input id="${id}" name="${f.k}" inputmode="decimal" autocomplete="off" placeholder="${nf.format(0)}" value="${f.v==null?'':plain(f.v)}"><button type="button" data-ins="+" aria-label="${t('Plus')}">+</button><button type="button" data-ins="-" aria-label="${t('Minus')}">−</button></div><div class="hint" data-calc></div>${h}</div>`;
     if(f.t==='check')return `<label class="check"><input type="checkbox" name="${f.k}" ${f.v?'checked':''}><span>${f.l}${h}</span></label>`;
     if(f.t==='opts'||f.t==='months')return `<div class="f" role="group" aria-label="${esc(f.l)}"><div class="l">${f.l}</div><div class="opts">${f.o.map(([v,n])=>`<label><input type="${f.t==='months'?'checkbox':'radio'}" name="${f.k}" value="${esc(v)}" ${(f.t==='months'?f.v.includes(v):f.v===v)?'checked':''}><span>${esc(n)}</span></label>`).join('')}</div>${h}</div>`;
@@ -230,6 +241,9 @@ function form({title,intro='',fields,ok=t('Save'),save,del,delText=t('Delete')})
   fm.querySelectorAll('.amount').forEach(a=>{const i=a.querySelector('input'),c=a.nextElementSibling;
     const up=()=>{const v=parseAmount(i.value);c.textContent=/[+\-*\/x×−]/.test(i.value.slice(1))?(v===null?t('Finish the sum'):t('Makes {a}',{a:eur(v)})):''};
     i.oninput=up;a.querySelectorAll('[data-ins]').forEach(b=>b.onclick=()=>{i.setRangeText(b.dataset.ins,i.selectionStart,i.selectionEnd,'end');i.focus();up()})});
+  fm.addEventListener('input',()=>{err.textContent=''});
+  const lv=fields.filter(f=>f.live),tell=()=>{const o=Object.fromEntries(new FormData(fm));lv.forEach(f=>fm.querySelector(`[data-live="${f.k}"]`).textContent=f.live(o))};
+  if(lv.length){fm.oninput=tell;fm.querySelectorAll('[data-ins]').forEach(b=>b.addEventListener('click',tell));tell()}
   fm.onsubmit=e=>{e.preventDefault();run(()=>{const o={};
     for(const f of fields){const el=fm.elements[f.k];
       if(f.t==='amount'){o[f.k]=f.opt&&!el.value.trim()?0:parseAmount(el.value);if(o[f.k]===null){fm.querySelector('#f-'+f.k).focus();throw new Error(t('Write a valid amount, for example {ex}.',{ex:nf.format(12.5)}))}}
@@ -254,20 +268,20 @@ function txForm(x,c){
   form({title:x?t('Edit expense'):t('New expense'),fields:[
     {k:'amount',l:t('Amount'),t:'amount',v:x?.amount,hint:t('For a refund, put a minus in front.')},
     {k:'cat',l:t('Category'),t:'opts',o:catOpts(x?.cat),v:String(x?.cat??c??'')},
-    {k:'note',l:t('Note (optional)'),t:'text',v:x?.note,list:'notes'},dateField(x)],ok:x?t('Save'):t('Add'),
-   save:async o=>{o.cat=+o.cat;await send('tx',x,o);return()=>{const k=cat(o.cat);return k.today<0?t('{name}: {a} over the pace',{name:k.name,a:eur(-k.today)}):t('{name}: {a} left as of today',{name:k.name,a:eur(k.today)})}},del:drop('tx',x,t('Expense deleted'))});
+    {k:'note',l:t('Note (optional)'),t:'text',v:x?.note,list:'notes'},dateField(x),boxField('tx',t('Paid from'),x)],ok:x?t('Save'):t('Add'),
+   save:async o=>{o.cat=+o.cat;setBox('tx',o);await send('tx',x,o);return()=>{const k=cat(o.cat);return k.today<0?t('{name}: {a} over the pace',{name:k.name,a:eur(-k.today)}):t('{name}: {a} left as of today',{name:k.name,a:eur(k.today)})}},del:drop('tx',x,t('Expense deleted'))});
 }
 function depForm(x){
   const kinds=[...new Set([t('Salary'),t('Personal expenses'),t('Extra deposit'),t('Other'),...(x?.note?[x.note]:[])])];
   form({title:x?t('Edit deposit'):t('New deposit'),intro:t('Money put into the shared account.'),fields:[
     {k:'person',l:t('Who'),t:'opts',o:S.people.map(p=>[String(p.id),p.name]),v:String(x?.person??S.people.find(p=>p.name.toLowerCase()===S.me.toLowerCase())?.id??'')},
     {k:'amount',l:t('Amount'),t:'amount',v:x?.amount},{k:'note',l:t('Note'),t:'opts',o:kinds.map(k=>[k,k]),v:x?.note||kinds[0]},
-    {...dateField(x),hint:t('The deposit counts in the month of this date.')}],ok:x?t('Save'):t('Add'),
-   save:async o=>{o.person=+o.person;await send('deposits',x,o);return t('Deposit saved')},del:drop('deposits',x,t('Deposit deleted'))});
+    {...dateField(x),hint:t('The deposit counts in the month of this date.')},boxField('deposits',t('Paid into'),x)],ok:x?t('Save'):t('Add'),
+   save:async o=>{o.person=+o.person;setBox('deposits',o);await send('deposits',x,o);return t('Deposit saved')},del:drop('deposits',x,t('Deposit deleted'))});
 }
 function extForm(x){
-  form({title:x?t('Edit one-off'):t('New one-off'),intro:t('It does not touch the budgets: it goes straight to the savings.'),fields:[{k:'amount',l:t('Amount'),t:'amount',v:x?.amount,hint:t('For extra income, such as interest or a gift, put a minus in front.')},{k:'note',l:t('Note'),t:'text',v:x?.note},dateField(x)],
-   ok:x?t('Save'):t('Add'),save:async o=>{await send('extras',x,o);return t('One-off saved')},del:drop('extras',x,t('One-off deleted'))});
+  form({title:x?t('Edit one-off'):t('New one-off'),intro:t('It does not touch the budgets: it goes straight to the savings.'),fields:[{k:'amount',l:t('Amount'),t:'amount',v:x?.amount,hint:t('For extra income, such as interest or a gift, put a minus in front.')},{k:'note',l:t('Note'),t:'text',v:x?.note},dateField(x),boxField('extras',t('Account'),x)],
+   ok:x?t('Save'):t('Add'),save:async o=>{setBox('extras',o);await send('extras',x,o);return t('One-off saved')},del:drop('extras',x,t('One-off deleted'))});
 }
 function moveForm(x){
   if(S.cats.length<2){toast(t('You need at least two categories'));return}
@@ -275,8 +289,13 @@ function moveForm(x){
   form({title:x?t('Edit transfer'):t('Move leftover'),intro:t('Moves money already set aside from one category to another. In brackets, what is left at month end.'),fields:[{k:'src',l:t('From'),t:'select',o,v:String(x?.src??S.cats[0].id)},{k:'dst',l:t('To'),t:'select',o,v:String(x?.dst??S.cats.at(-1).id)},{k:'amount',l:t('Amount'),t:'amount',v:x?.amount},{k:'note',l:t('Note (optional)'),t:'text',v:x?.note},dateField(x)],
    ok:x?t('Save'):t('Move'),save:async f=>{f.src=+f.src;f.dst=+f.dst;await send('transfers',x,f);return t('Leftover moved')},del:drop('transfers',x,t('Transfer deleted'))});
 }
+function moneyForm(x){
+  const o=S.accounts.map(a=>[String(a.id),`${a.name} (${eur(a.kind==='debt'?-a.balance:a.balance)})`]);
+  form({title:x?t('Edit move'):t('Move money'),intro:t('Withdrawals, top-ups and other moves between your accounts: they are neither income nor expenses.'),fields:[{k:'src',l:t('From'),t:'select',o,v:String(x?.src??S.accounts[0]?.id)},{k:'dst',l:t('To'),t:'select',o,v:String(x?.dst??S.accounts[1]?.id)},{k:'amount',l:t('Amount'),t:'amount',v:x?.amount},{k:'note',l:t('Note (optional)'),t:'text',v:x?.note},dateField(x)],
+   ok:x?t('Save'):t('Move'),save:async f=>{f.src=+f.src;f.dst=+f.dst;await send('moves',x,f);return t('Money moved')},del:drop('moves',x,t('Move deleted'))});
+}
 function accForm(a){
-  form({title:a?esc(a.name):t('New account'),fields:[{k:'balance',l:t('Current balance'),t:'amount',v:a?.balance,hint:t('You can also write a sum, for example 150+102.')},{k:'name',l:t('Name'),t:'text',v:a?.name},{k:'kind',l:t('Type'),t:'opts',o:KINDS(),v:a?.kind??'account'},{k:'note',l:t('Note (optional)'),t:'text',v:a?.note}],
+  form({title:a?esc(a.name):t('New account'),fields:[{k:'balance',l:t('Current balance'),t:'amount',v:a?.balance,hint:a?t('Copy the real balance here: if it differs, a movement is missing. You can also write a sum, for example 150+102.'):t('You can also write a sum, for example 150+102.')},{k:'name',l:t('Name'),t:'text',v:a?.name},{k:'kind',l:t('Type'),t:'opts',o:KINDS(),v:a?.kind??'account'},{k:'note',l:t('Note (optional)'),t:'text',v:a?.note}],
    save:async o=>{await send('accounts',a,o);return t('Balance updated')},del:drop('accounts',a,t('Account deleted'))});
 }
 function catForm(c){
@@ -286,8 +305,8 @@ function catForm(c){
    save:async o=>{await send('categories',c,o);return planned},del:c?.archived?null:drop('categories',c,r=>r==='archived'?t('Category archived'):t('Category deleted')),delText:c?.used?t('Archive'):t('Delete')});
 }
 function fixForm(f){
-  form({title:f?esc(f.name):t('New fixed cost'),fields:[{k:'amount',l:t('Amount per month'),t:'amount',v:f?.amount},fromField(),...(f?[{k:'only',l:t('Only for that month'),t:'check',v:false,hint:t('For example an insurance that costs more in July.')}]:[]),{k:'name',l:t('Name'),t:'text',v:f?.name},{k:'day',l:t('Day it is charged'),t:'number',v:f?.day??1},{k:'invest',l:t('It is an investment: it counts as savings'),t:'check',v:f?.invest}],
-   save:async o=>{await send('fixed',f,o);return planned},del:drop('fixed',f,r=>r==='ended'?t('Fixed cost ended'):t('Fixed cost deleted')),delText:t('End')});
+  form({title:f?esc(f.name):t('New fixed cost'),fields:[{k:'amount',l:t('Amount per month'),t:'amount',v:f?.amount},fromField(),...(f?[{k:'only',l:t('Only for that month'),t:'check',v:false,hint:t('For example an insurance that costs more in July.')}]:[]),{k:'name',l:t('Name'),t:'text',v:f?.name},{k:'day',l:t('Day it is charged'),t:'number',v:f?.day??1},{k:'account',l:t('Paid from'),t:'opts',o:boxOpts(),v:String(f?.account??''),hint:t('On the day it is charged the balance goes down by itself.')},{k:'invest',l:t('It is an investment: it counts as savings'),t:'check',v:f?.invest}],
+   save:async o=>{o.account=o.account?+o.account:null;await send('fixed',f,o);return planned},del:drop('fixed',f,r=>r==='ended'?t('Fixed cost ended'):t('Fixed cost deleted')),delText:t('End')});
 }
 function perForm(p){const x=p?.terms||{salary:null,months:12,share:100,vouchers:0,step:0,doubles:''};
   form({title:p?esc(p.name):t('New person'),fields:[{k:'name',l:t('Name'),t:'text',v:p?.name},{k:'salary',l:t('Net monthly salary'),t:'amount',v:x.salary},fromField(),{k:'months',l:t('Salaries per year'),t:'number',v:x.months},{k:'share',l:t('Share in %'),t:'number',v:x.share},
@@ -319,8 +338,8 @@ function restoreFile(){
 function setLang(l){storeLang(l);locale()}
 
 /* ---------------------------------------------------------------- events */
-const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm};
-const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),settings:setForm,access:accessForm,who:whoForm,balance:balanceForm,reset:resetForm};
+const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm,moves:moneyForm};
+const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,access:accessForm,who:whoForm,balance:balanceForm,reset:resetForm};
 $('nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;render();scrollTo(0,0)}};
 $('add').onclick=()=>view==='accounts'?accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
 $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;

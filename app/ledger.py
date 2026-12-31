@@ -55,6 +55,35 @@ def rows(con, sql, *a):
     return [dict(r) for r in con.execute(sql, a)]
 
 
+def account_balances(con, today, start):
+    """Accounts with their current balance.
+
+    The balance written by hand is an anchor: from that moment on it moves with every movement that names the account.
+    Movements dated before the anchor, or recorded before it, are already part of the balance written by hand.
+    """
+    accounts = rows(con, "SELECT * FROM accounts ORDER BY pos,id")
+    fixed = {f["id"]: f for f in rows(con, "SELECT * FROM fixed")}
+    amounts, payers = {}, {}
+    for r in con.execute("SELECT * FROM fixed_amounts ORDER BY month"):
+        amounts.setdefault(r["fixed"], []).append((r["month"], r["amount"]))
+    for r in con.execute("SELECT * FROM fixed_accounts ORDER BY month"):
+        payers.setdefault(r["fixed"], []).append((r["month"], r["account"]))
+    for a in accounts:
+        checked = dt.date.fromtimestamp(a["at"]) if a["at"] else dt.date.min
+        q = lambda table, col, sign: sign * con.execute(
+            f"SELECT COALESCE(SUM(amount),0) FROM {table} WHERE {col}=? AND at>? AND date>=?",
+            (a["id"], a["at"] or 0, checked.isoformat())).fetchone()[0]
+        flow = q("tx", "account", -1) + q("deposits", "account", 1) + q("extras", "account", -1) + q("moves", "src", -1) + q("moves", "dst", 1)
+        for i, series in payers.items():
+            for m in months(max(start, ym(checked)) if a["at"] else start, ym(today)):
+                day = dt.date(int(m[:4]), int(m[5:]), min(fixed[i]["day"], days_in(m)))
+                if at(series, m) == a["id"] and checked < day <= today:
+                    flow -= at(amounts.get(i, []), m, 0)
+        a["checked"] = checked.isoformat()
+        a["balance"] += -flow if a["kind"] == "debt" else flow      # spending with a debt account (a credit card) raises the debt
+    return accounts
+
+
 def compute(con, today, year=None):
     S = {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}
     if "start" not in S:
@@ -143,7 +172,7 @@ def compute(con, today, year=None):
     dep_all = sum(a for (p, m), a in paid_in.items() if m <= cur)
     savings = int(S.get("savings", 0)) + dep_all - sum(cat_budget(m) + fix_total(m) for m in past) \
         - sum(a for m, a in extra.items() if m <= cur)
-    accounts = rows(con, "SELECT * FROM accounts ORDER BY pos,id")
+    accounts = account_balances(con, real_today, start)
     money = sum(-a["balance"] if a["kind"] == "debt" else a["balance"] for a in accounts)
     total = money - savings
     now_balance = Decimal(total - unpaid) - b_cur * (1 - frac)
@@ -166,7 +195,10 @@ def compute(con, today, year=None):
         out_people.append({"id": p["id"], "name": p["name"], "terms": t, "months": mm})
 
     # ---- fixed costs
-    out_fixed = [{"id": f["id"], "name": f["name"], "day": f["day"], "invest": f["invest"], "amount": fix(f, cur),
+    payer = {}
+    for r in con.execute("SELECT * FROM fixed_accounts WHERE month<=? ORDER BY month", (cur,)):
+        payer[r["fixed"]] = r["account"]
+    out_fixed = [{"id": f["id"], "name": f["name"], "day": f["day"], "invest": f["invest"], "amount": fix(f, cur), "account": payer.get(f["id"]),
                   "paid": real_today >= first and today.day >= min(f["day"], days_in(cur)),
                   "year": {"plan": [fix(f, m) if m >= start else 0 for m in ymonths],
                            "paid": [fixed_paid(f, m) if m >= start else 0 for m in ymonths]}} for f in fixed]

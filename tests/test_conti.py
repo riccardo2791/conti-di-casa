@@ -34,6 +34,12 @@ class Ledger(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         S.today = lambda: cls.day
+        cls.tick = 0
+
+        def now():      # the clock follows the pretend day
+            cls.tick += 1
+            return dt.datetime.combine(cls.day, dt.time(8)).timestamp() + cls.tick / 100
+        S.now = now
         S.H.log_message = lambda *a: None
         S.init_db()
         cls.srv = S.ThreadingHTTPServer(("127.0.0.1", 0), S.H)
@@ -94,7 +100,7 @@ class Ledger(unittest.TestCase):
             S.wipe(c)
         self.assertEqual(self.call("/api/tx", "POST", {})[0], 400)
         for bad in ({"people": []}, {"categories": []}, {"start": "2029-12"}, {"currency": "euro"}, {"accounts": [{"name": "x", "kind": "?", "balance": 0}]},
-                    {"people": PLAN["people"] * 2}, {"access": "password"}, {"goal": 101}, {"fixed": "x"}):
+                    {"people": PLAN["people"] * 2}, {"access": "password"}, {"goal": 101}, {"fixed": "x"}, {"fixed_account": 5}):
             self.assertEqual(self.call("/api/setup", "POST", {**PLAN, **bad})[0], 400, bad)
             self.assertTrue(self.state()["empty"], bad)
 
@@ -115,6 +121,68 @@ class Ledger(unittest.TestCase):
         self.assertEqual(self.state()["balance"]["check"], 1234)       # recorded, balance not updated yet
         self.ok("/api/accounts/%d" % s["accounts"][0]["id"], "PUT", {"name": "Bank", "kind": "account", "balance": 105000 - 1234})
         self.assertEqual(self.state()["balance"]["check"], 0)
+
+    def bank(self):
+        return self.state()["accounts"][0]["balance"]
+
+    def test_balances_follow_movements(self):
+        (food, _), s = self.ids()
+        bank, card = (a["id"] for a in s["accounts"])
+        anna = s["people"][0]["id"]
+        t = self.ok("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 1000, "account": bank})["id"]
+        self.ok("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 300, "account": card})
+        self.ok("/api/deposits", "POST", {"date": "2030-01-10", "person": anna, "amount": 5000, "account": bank})
+        self.ok("/api/extras", "POST", {"date": "2030-01-10", "amount": -200, "account": bank})
+        self.ok("/api/moves", "POST", {"date": "2030-01-10", "src": bank, "dst": card, "amount": 1300})
+        s = self.state()
+        self.assertEqual([a["balance"] for a in s["accounts"]], [105000 - 1000 + 5000 + 200 - 1300, 5000 + 300 - 1300])
+        self.assertEqual(s["balance"]["check"], 0)
+        self.ok(f"/api/tx/{t}", "PUT", {"date": "2030-01-10", "cat": food, "amount": 400, "account": bank})
+        self.assertEqual(self.bank(), 105000 - 400 + 5000 + 200 - 1300)
+        self.ok(f"/api/tx/{t}", "DELETE")
+        self.assertEqual(self.bank(), 105000 + 5000 + 200 - 1300)
+        self.assertEqual(self.state()["balance"]["check"], 0)
+        self.assertEqual(self.call("/api/moves", "POST", {"date": "2030-01-10", "src": bank, "dst": bank, "amount": 1})[0], 400)
+        self.assertEqual(self.call("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 1, "account": 999})[0], 400)
+
+    def test_checked_balance_is_the_reference(self):
+        (food, _), s = self.ids()
+        bank = s["accounts"][0]["id"]
+        self.ok("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 1000, "account": bank})
+        type(self).day = dt.date(2030, 1, 15)
+        self.ok(f"/api/accounts/{bank}", "PUT", {"name": "New name", "kind": "account", "balance": 104000})
+        self.assertEqual(self.state()["accounts"][0]["checked"], "2030-01-10")      # renaming is not a check
+        self.ok(f"/api/accounts/{bank}", "PUT", {"name": "New name", "kind": "account", "balance": 103000})
+        self.assertEqual(self.state()["balance"]["check"], -1000)
+        # the forgotten expense, dated before the check: the balance already includes it
+        self.ok("/api/tx", "POST", {"date": "2030-01-12", "cat": food, "amount": 1000, "account": bank})
+        self.assertEqual((self.bank(), self.state()["balance"]["check"]), (103000, 0))
+
+    def test_fixed_costs_leave_their_account(self):
+        s = self.state()
+        bank, card = (a["id"] for a in s["accounts"])
+        rent, fund = (f["id"] for f in s["fixed"])
+        for i, n, d, a in ((rent, "Rent", 31, 50000), (fund, "Fund", 5, 10000)):
+            self.ok(f"/api/fixed/{i}", "PUT", {"name": n, "day": d, "amount": a, "invest": n == "Fund", "account": bank})
+        self.assertEqual(self.bank(), 105000)                          # the 5th was before the balance was written
+        type(self).day = dt.date(2030, 2, 28)
+        self.assertEqual(self.bank(), 105000 - 50000 * 2 - 10000)
+        self.assertEqual(self.state()["balance"]["check"], 0)
+        type(self).day = dt.date(2030, 3, 1)
+        self.ok(f"/api/fixed/{rent}", "PUT", {"name": "Rent", "day": 31, "amount": 50000, "account": card})
+        self.assertEqual(self.bank(), 105000 - 50000 * 2 - 10000)      # earlier months stay on the old account
+        type(self).day = dt.date(2030, 3, 31)
+        s = self.state()
+        self.assertEqual([a["balance"] for a in s["accounts"]], [105000 - 50000 * 2 - 10000 * 2, 5000 + 50000])
+        self.assertEqual(s["balance"]["check"], 0)
+
+    def test_deleted_account(self):
+        (food, _), s = self.ids()
+        bank, card = (a["id"] for a in s["accounts"])
+        self.ok("/api/moves", "POST", {"date": "2030-01-10", "src": bank, "dst": card, "amount": 100})
+        self.ok("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 1000, "account": card})
+        self.ok(f"/api/accounts/{card}", "DELETE")
+        self.assertEqual((self.bank(), len(self.state()["tx"])), (105000 - 100, 1))
 
     def test_write_off(self):
         (food, _), _ = self.ids()
