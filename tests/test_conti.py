@@ -138,6 +138,23 @@ class Calcoli(unittest.TestCase):
         self.assertEqual(self.call("/api/settings", "PUT", {"goal": 1}, **{"Sec-Fetch-Site": "cross-site"})[0], 403)
         self.assertEqual(self.call("/../server.py")[0], 404)
 
+    def test_origine_diversa(self):
+        self.assertEqual(self.call("/api/settings", "PUT", {"goal": 1}, Origin="http://altro.example")[0], 403)
+        self.ok("/api/settings", "PUT", {"goal": 20}, Origin=f"http://127.0.0.1:{self.srv.server_port}")
+
+    def test_senza_password(self):
+        old = S.USERS, S.OPEN
+        S.USERS, S.OPEN = {"anna": None}, True
+        try:
+            self.assertEqual(self.ok("/api/state", auth=None)["me"], "")
+            self.assertEqual(self.ok("/api/state", auth=None, **{"X-Utente": "anna"})["me"], "anna")
+            self.assertEqual(self.ok("/api/state", auth=None, **{"X-Utente": "altro"})["me"], "")
+            self.assertEqual(self.call("/api/state", auth=None, Host="sito.example")[0], 403)
+            for h in ("192.168.1.5:8087", "server:8087", "server.casa.ts.net:8444", "[::1]:80"):
+                self.assertTrue(S.local_host(h), h)
+        finally:
+            S.USERS, S.OPEN = old
+
     def test_file(self):
         (food, _), _ = self.ids()
         self.ok("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 1250, "note": "Pane & <latte>"})

@@ -2,13 +2,16 @@
 
 Server minimale: solo libreria standard di Python + SQLite.
 Variabili d'ambiente:
-  USERS      "riccardo:password1,lavinia:password2" (obbligatoria: qui ci sono i conti di casa)
+  USERS      "riccardo:password1,lavinia:password2" = accesso con password
+             "riccardo,lavinia" (solo nomi)         = nessuna password: entra chiunque raggiunga la porta
+  HOSTS      facoltativa, solo senza password: altri nomi con cui apri l'app (es. "conti.miodominio.it")
   DATA_DIR   cartella del database (default /data)
   PORT       porta (default 8080)
 """
 import base64
 import datetime as dt
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -18,7 +21,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import importa
 import xlsx
@@ -30,9 +33,12 @@ STATIC = Path(__file__).parent / "static"
 PORT = int(os.environ.get("PORT", "8080"))
 USERS = {}
 for pair in os.environ.get("USERS", "").split(","):
-    if ":" in pair:
-        u, p = pair.split(":", 1)
-        USERS[u.strip()] = p.strip()
+    if pair.strip():
+        u, sep, p = pair.partition(":")
+        USERS[u.strip()] = p.strip() if sep else None
+OPEN = bool(USERS) and all(p is None for p in USERS.values())
+HOSTS = {h.strip().lower() for h in os.environ.get("HOSTS", "").split(",") if h.strip()}
+LOCAL = (".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box", ".ts.net")
 LOCK = threading.Lock()
 KEEP_BACKUPS = 14
 PUBLIC_FILES = {
@@ -255,7 +261,7 @@ def load(con, d):
 # ---------------------------------------------------------------- stato ed esportazione
 def state(con, user, year=None):
     s = compute(con, today(), year)
-    s.update({"me": user, "users": list(USERS)})
+    s.update({"me": user, "users": list(USERS), "open": OPEN})
     if s.get("empty"):
         return s
     a, b = f"{s['year']}-01-01", f"{s['year']}-12-31"
@@ -412,6 +418,16 @@ def delete(con, kind, i):
 
 
 # ---------------------------------------------------------------- http
+def local_host(h):
+    """Vero se l'indirizzo è di casa. Senza password blocca i siti esterni che si fingono il server (DNS rebinding)."""
+    name = (urlsplit("//" + h).hostname or "").lower()
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return bool(name) and ("." not in name or name.endswith(LOCAL) or name in HOSTS)
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "conti"
     sys_version = ""
@@ -421,6 +437,9 @@ class H(BaseHTTPRequestHandler):
         print("%s %s" % (self.address_string(), fmt % args), flush=True)
 
     def user(self):
+        if OPEN:
+            u = unquote(self.headers.get("X-Utente", ""))
+            return u if u in USERS else ""
         h = self.headers.get("Authorization", "")
         if h.startswith("Basic "):
             try:
@@ -472,6 +491,8 @@ class H(BaseHTTPRequestHandler):
         if method == "GET" and path in PUBLIC_FILES:
             f = STATIC / path.lstrip("/")
             return self.send(200, ctype=PUBLIC_FILES[path], raw=f.read_bytes(), cache=True)
+        if OPEN and not local_host(self.headers.get("Host", "")):
+            return self.send(403, {"error": "indirizzo non riconosciuto: aggiungilo alla variabile HOSTS"})
         user = self.user()
         if user is None:
             self.send_response(401)
@@ -480,7 +501,9 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             return
         # un altro sito aperto nel browser non può modificare i dati usando il login salvato
-        if method != "GET" and self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+        origin = self.headers.get("Origin")
+        if method != "GET" and (self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none")
+                                or origin and urlsplit(origin).netloc != self.headers.get("Host")):
             return self.send(403, {"error": "richiesta da un altro sito"})
         year = int(q["year"]) if q.get("year", "").isdigit() else None
         if method == "GET":
@@ -568,9 +591,9 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    if not USERS or any(p in ("", "cambiami") for p in USERS.values()):
-        sys.exit("Imposta USERS con password vere (es. riccardo:unaPasswordLunga,lavinia:unAltra): senza, l'app non parte.")
+    if not USERS or (not OPEN and any(p in (None, "", "cambiami") for p in USERS.values())):
+        sys.exit("Imposta USERS: riccardo:password,lavinia:password (password vere, per tutti) oppure solo i nomi, riccardo,lavinia, per entrare senza password.")
     init_db()
     threading.Thread(target=daily_backup, daemon=True).start()
-    print(f"Conti di casa in ascolto su :{PORT} - utenti: {', '.join(USERS)}", flush=True)
+    print(f"Conti di casa in ascolto su :{PORT} - utenti: {', '.join(USERS)} - {'SENZA PASSWORD' if OPEN else 'con password'}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

@@ -11,7 +11,7 @@ services:
       - "8087:8080"            # http://IP-DEL-SERVER:8087
     environment:
       TZ: Europe/Rome
-      # utente:password separati da virgola. Obbligatoria; niente virgole nelle password
+      # riccardo:password,lavinia:password  oppure solo i nomi (riccardo,lavinia) per entrare senza password
       USERS: ${CONTI_USERS:?imposta CONTI_USERS}
     volumes:
       - conti_data:/data       # database SQLite e copie giornaliere: includilo nel backup restic

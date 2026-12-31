@@ -26,13 +26,20 @@ docker-compose.yml     stack per Portainer
 2. Se il pacchetto risulta privato, rendilo pubblico (GitHub > Packages > Package settings) oppure aggiungi in Portainer
    il registry `ghcr.io` con un token `read:packages`, come per il freezer.
 3. In Portainer: *Stacks > Add stack*, incolla `docker-compose.yml` e nelle *Environment variables* imposta
-   `CONTI_USERS` = `riccardo:password,lavinia:password` (senza virgole nelle password).
+   `CONTI_USERS` = `riccardo:password,lavinia:password` (senza virgole nelle password),
+   oppure solo i nomi, `riccardo,lavinia`, per entrare senza password (vedi sotto).
 4. Apri `http://IP-DEL-SERVER:8087` e carica il foglio: in Google Fogli *File > Scarica > Microsoft Excel (.xlsx)*.
 
 Per aggiornare: push su `main`, poi in Portainer *Pull and redeploy* sullo stack.
 
 ### Senza GitHub Actions
 Nel compose commenta `image:` e usa `build: .`, poi crea lo stack da *Repository* in Portainer puntando al repo.
+
+## Senza password
+Con `CONTI_USERS` = `riccardo,lavinia` non c'è login: ogni dispositivo chiede una volta chi lo usa e lo ricorda.
+Chiunque sia collegato alla rete di casa (ospiti sul Wi-Fi compresi) o alla tailnet può vedere e modificare tutto.
+Non usarlo se l'app è raggiungibile da internet. L'app risponde solo a indirizzi IP, nomi locali e `*.ts.net`;
+per altri nomi aggiungi al compose la variabile `HOSTS`.
 
 ## Accesso da fuori casa
 Solo con Tailscale, senza esporre nulla su internet:
@@ -59,7 +66,7 @@ Per ripristinare: ferma lo stack, sostituisci `conti.db` nel volume con la copia
 `conti.db-wal` e `conti.db-shm` se ci sono, controlla che il proprietario sia l'utente 1000, riavvia.
 
 ## API
-Tutte con autenticazione Basic. Importi in centesimi, date `AAAA-MM-GG`.
+Tutte con autenticazione Basic (senza password: intestazione `X-Utente: riccardo`). Importi in centesimi, date `AAAA-MM-GG`.
 
 | Metodo | Percorso | Uso |
 |---|---|---|

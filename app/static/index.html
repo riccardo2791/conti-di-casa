@@ -162,17 +162,18 @@ function parseAmount(t){
 }
 const plain=c=>(c/100).toFixed(2).replace('.',',').replace(/,00$/,'');
 
+let who='';try{who=localStorage.getItem('chi')||''}catch{}
 let S=null,view='oggi',year=null,seg='tx',mon=null,fcat='',acat='';
 async function api(path,method='GET',body,raw){
   let r;
-  try{r=await fetch(path,{method,headers:body&&!raw?{'Content-Type':'application/json'}:{},body:raw?body:body?JSON.stringify(body):undefined,credentials:'same-origin'})}
+  try{r=await fetch(path,{method,headers:{...(body&&!raw?{'Content-Type':'application/json'}:{}),...(who?{'X-Utente':encodeURIComponent(who)}:{})},body:raw?body:body?JSON.stringify(body):undefined,credentials:'same-origin'})}
   catch{throw new Error('Il server non risponde. Controlla la rete o Tailscale e riprova: niente è stato perso.')}
   const j=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(cap(j.error||('errore '+r.status)));
   return j;
 }
 async function load(){
-  try{S=await api('/api/state'+(year?'?year='+year:''));$('alert').innerHTML='';render()}
+  try{S=await api('/api/state'+(year?'?year='+year:''));$('alert').innerHTML='';render();if(S.open&&!S.me&&!load.asked){load.asked=1;whoForm()}}
   catch(e){$('alert').innerHTML=`<div class="note bad">${esc(e.message)}</div>`}
 }
 function toast(t){const b=$('toast');b.textContent=t;b.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>b.classList.remove('on'),3500)}
@@ -285,7 +286,7 @@ budget(){
   <div class="row sum"><span>Avanzo comune</span><span class="amt ${cls(a.margin)}">${eur(a.margin)}</span></div>${r('PAC',a.invest)}
   <div class="row sum"><span>Risparmio comune</span><span class="amt">${eur(a.saving)}</span></div>${r('Quote personali non versate',a.personal)}</div>
   <div class="acts"><button data-act="settings">Bonus e obiettivo</button></div>
-  <h2>Dati</h2><div class="sheet pad"><p>Esporta tutto il ${S.year} in Excel, oppure scarica una copia del database.</p><div class="acts"><a class="btn" href="/api/export.xlsx?year=${S.year}" download>Esporta in Excel</a><a class="btn" href="/api/backup" download>Scarica copia</a><button data-act="import">Importa il foglio</button></div></div>`;
+  <h2>Dati</h2><div class="sheet pad"><p>Esporta tutto il ${S.year} in Excel, oppure scarica una copia del database.</p><div class="acts"><a class="btn" href="/api/export.xlsx?year=${S.year}" download>Esporta in Excel</a><a class="btn" href="/api/backup" download>Scarica copia</a><button data-act="import">Importa il foglio</button></div></div>${S.open?`<h2>Questo dispositivo</h2><div class="sheet"><button class="row" data-act="who"><b>Usato da</b><span class="amt">${esc(cap(S.me)||'Scegli')}</span></button></div>`:''}`;
 }};
 const yearSel=()=>`<select id="fyear" aria-label="Anno">${S.years.map(y=>`<option ${y===S.year?'selected':''}>${y}</option>`).join('')}</select>`;
 function ago(t){if(!t)return'';const d=Math.floor((Date.now()/1000-t)/86400);return d<1?'Aggiornato oggi':d===1?'Aggiornato ieri':`Aggiornato ${d} giorni fa`}
@@ -412,6 +413,7 @@ function perForm(p){const t=p.terms;
   form({title:esc(p.name),fields:[{k:'salary',l:'Stipendio netto al mese',t:'amount',v:t.salary},{k:'from',l:'Vale da',t:'select',o:monthOpts(),v:S.month},{k:'months',l:'Mensilità',t:'number',v:t.months},{k:'share',l:'Quota comune in %',t:'number',v:t.share},{k:'vouchers',l:'Buoni pasto al mese, tolti dalla quota',t:'amount',v:t.vouchers,opt:1},{k:'step',l:'Arrotonda la quota a',t:'opts',o:[['5000','50 €'],['10000','100 €'],['0','Non arrotondare']],v:String(t.step)},{k:'doubles',l:'Mesi con doppia mensilità',t:'months',o:M3.map((m,i)=>[String(i+1),cap(m)]),v:t.doubles.split(',')},{k:'name',l:'Nome',t:'text',v:p.name}],
    save:async o=>{o.step=+o.step;await api('/api/people/'+p.id,'PUT',o);return()=>`Quota di ${o.name}: ${eur0(per(p.id).terms.quota)} al mese`}});
 }
+function whoForm(){form({title:'Chi usa questo dispositivo?',intro:'Serve a segnare chi inserisce le spese. Si può cambiare in Budget.',fields:[{k:'who',l:'Nome',t:'opts',o:S.users.map(u=>[u,cap(u)]),v:S.me}],save:async o=>{who=o.who;try{localStorage.setItem('chi',who)}catch{}return'Ciao '+cap(who)}})}
 function setForm(){form({title:'Bonus e obiettivo',fields:[{k:'bonus',l:'Bonus nido all\'anno',t:'amount',v:S.annual.bonus,opt:1},{k:'goal',l:'Obiettivo di risparmio in %',t:'number',v:S.annual.goal}],save:async o=>{await api('/api/settings','PUT',o);return'Salvato'}})}
 function importFile(){
   const i=document.createElement('input');i.type='file';i.accept='.xlsx';
@@ -427,7 +429,7 @@ const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm};
 $('nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;render();scrollTo(0,0)}};
 $('add').onclick=()=>view==='conti'?accForm():view==='movimenti'?FORMS[seg]():txForm(null,view==='andamento'&&acat?+acat:null);
 $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
-  if(d.act)({import:importFile,newcat:()=>catForm(),newfix:()=>fixForm(),move:()=>moveForm(),settings:setForm})[d.act]();
+  if(d.act)({import:importFile,newcat:()=>catForm(),newfix:()=>fixForm(),move:()=>moveForm(),settings:setForm,who:whoForm})[d.act]();
   else if(d.go){view=d.go;render();scrollTo(0,0)}
   else if(d.cat){acat=d.cat;view='andamento';render();scrollTo(0,0)}
   else if(d.seg){seg=d.seg;render()}
