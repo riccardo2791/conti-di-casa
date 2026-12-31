@@ -50,9 +50,11 @@ public class MainActivity extends Activity {
     private View gate, busy;
     private TextView title, text;
     private EditText address;
-    private Button first, second, third;
+    private Button first, second, third, fourth;
     private ValueCallback<Uri[]> chooser;
     private String loaded;          // address shown in the page, null until it has been opened
+    private boolean offline;        // the user chose to go on without the server
+    private long left;              // when the app was last left
     private int round;              // every check has a number: late answers of older checks are ignored
 
     @Override
@@ -69,6 +71,7 @@ public class MainActivity extends Activity {
         first = findViewById(R.id.first);
         second = findViewById(R.id.second);
         third = findViewById(R.id.third);
+        fourth = findViewById(R.id.fourth);
         address.setOnEditorActionListener((v, action, key) -> {
             if (action == EditorInfo.IME_ACTION_GO || key != null) { saveAddress(); return true; }
             return false;
@@ -79,8 +82,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (System.currentTimeMillis() - left > 5 * 60_000) offline = false;      // after a while, offer Tailscale again
         if (server() == null) askAddress();
         else if (address.getVisibility() != View.VISIBLE) check(0);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        left = System.currentTimeMillis();
     }
 
     @Override
@@ -111,7 +121,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (mine != round || isDestroyed()) return;
                 if (answer == Answer.OK) open(server);
-                else explain(answer, seconds > 0);
+                else if (!offline) explain(answer, seconds > 0);
             });
         });
     }
@@ -135,6 +145,26 @@ public class MainActivity extends Activity {
     }
 
     private void open(String server) {
+        boolean back = server.equals(loaded) && (offline || gate.getVisibility() == View.VISIBLE);
+        offline = false;
+        prefs.edit().putString("seen", server).apply();
+        showPage(server);
+        if (back) web.evaluateJavascript("typeof load==='function'&&void load()", null);      // sends what was written offline
+    }
+
+    /** The page keeps a copy of itself, but only on a secure address: https, or the phone itself. */
+    private boolean canWorkOffline() {
+        String s = server();
+        return s != null && s.equals(prefs.getString("seen", null)) && (s.startsWith("https://") || s.matches("http://(localhost|127\\.0\\.0\\.1)(:\\d+)?"));
+    }
+
+    private void workOffline() {
+        round++;
+        offline = true;
+        showPage(server());
+    }
+
+    private void showPage(String server) {
         gate.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
         if (!server.equals(loaded)) {
@@ -153,19 +183,20 @@ public class MainActivity extends Activity {
             show(R.string.off_title, tried ? R.string.off_failed : R.string.off_text, false);
             if (tried) button(first, R.string.open_tailscale, v -> openTailscale());
             else button(first, R.string.turn_on, v -> turnOn());
-            button(second, R.string.try_again, v -> check(0));
-            button(third, R.string.change_address, v -> askAddress());
+            button(third, R.string.try_again, v -> check(0));
+            button(fourth, R.string.change_address, v -> askAddress());
         } else if (!installed && needsTailscale()) {
             show(R.string.missing_title, R.string.missing_text, false);
             button(first, R.string.install, v -> startOrToast(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + TAILSCALE))));
-            button(second, R.string.try_again, v -> check(0));
-            button(third, R.string.change_address, v -> askAddress());
+            button(third, R.string.try_again, v -> check(0));
+            button(fourth, R.string.change_address, v -> askAddress());
         } else {
             show(R.string.silent_title, R.string.silent_text, false);
             button(first, R.string.try_again, v -> check(0));
-            if (installed) button(second, R.string.open_tailscale, v -> openTailscale());
-            button(third, R.string.change_address, v -> askAddress());
+            if (installed) button(third, R.string.open_tailscale, v -> openTailscale());
+            button(fourth, R.string.change_address, v -> askAddress());
         }
+        if (answer == Answer.NONE && canWorkOffline()) button(second, R.string.work_offline, v -> workOffline());
     }
 
     private boolean needsTailscale() {
@@ -205,7 +236,7 @@ public class MainActivity extends Activity {
         text.setVisibility(body == 0 ? View.GONE : View.VISIBLE);
         if (body != 0) text.setText(body);
         busy.setVisibility(working ? View.VISIBLE : View.GONE);
-        for (View v : new View[]{address, first, second, third}) v.setVisibility(View.GONE);
+        for (View v : new View[]{address, first, second, third, fourth}) v.setVisibility(View.GONE);
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(gate.getWindowToken(), 0);
     }
 
@@ -253,11 +284,18 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
+        s.setUserAgentString(s.getUserAgentString() + " ContiDiCasa/1.1");
         web.setBackgroundColor(getColor(R.color.page));
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 if (sameServer(r.getUrl())) return false;
+                if ("conti".equals(r.getUrl().getScheme())) {        // the Connect button of the page
+                    offline = false;
+                    show(R.string.connecting, 0, true);
+                    check(0);
+                    return true;
+                }
                 if (r.isForMainFrame() && r.getUrl().getScheme() != null && r.getUrl().getScheme().startsWith("http"))
                     startOrToast(new Intent(Intent.ACTION_VIEW, r.getUrl()));
                 return true;
@@ -265,7 +303,12 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                if (r.isForMainFrame()) { loaded = null; explain(Answer.NONE, false); }
+                if (r.isForMainFrame()) {
+                    loaded = null;
+                    offline = false;
+                    prefs.edit().remove("seen").apply();       // there was no copy to open
+                    explain(Answer.NONE, false);
+                }
             }
 
             @Override

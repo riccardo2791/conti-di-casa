@@ -43,19 +43,30 @@ const plain=c=>{const s=(c/100).toFixed(2).replace(/\.00$/,'');return LOCALE()==
 /* ---------------------------------------------------------------- state and server */
 let who='';try{who=localStorage.getItem('who')||''}catch{}
 let S=null,view='today',year=null,seg='tx',mon=null,fcat='',acat='',asked=false;
-async function api(path,method='GET',body,raw){
+async function api(path,method='GET',body,raw,wait){
   let r;
-  try{r=await fetch(path,{method,headers:{...(body&&!raw?{'Content-Type':'application/json'}:{}),...(who?{'X-User':encodeURIComponent(who)}:{})},body:raw?body:body?JSON.stringify(body):undefined,credentials:'same-origin'})}
-  catch{throw new Error(t('The server is not answering. Check the network and try again: nothing has been lost.'))}
+  try{r=await fetch(path,{method,headers:{...(body&&!raw?{'Content-Type':'application/json'}:{}),...(who?{'X-User':encodeURIComponent(who)}:{})},body:raw?body:body?JSON.stringify(body):undefined,credentials:'same-origin',signal:wait?AbortSignal.timeout(wait):undefined})}
+  catch{throw Object.assign(new Error(t('The server is not answering. Check the network and try again: nothing has been lost.')),{offline:true})}
   const j=await r.json().catch(()=>({}));
   if(r.status===401)throw new Error(t('Sign in with your name and your password: reload the page.'));
-  if(!r.ok){const p={...(j.params||{})};if(p.what)p.what=t(p.what);if(p.month)p.month=mname(p.month);throw new Error(j.error?t(j.error,p):t('Error {code}',{code:r.status}))}
+  if(!r.ok){const p={...(j.params||{})};if(p.what)p.what=t(p.what);if(p.month)p.month=mname(p.month);
+    // a proxy in front of the server answers 502-504 when the server is off
+    throw Object.assign(new Error(j.error?t(j.error,p):t('Error {code}',{code:r.status})),{refused:r.status===400&&!!j.error,offline:!j.error&&r.status>=502&&r.status<=504})}
   return j;
 }
 async function load(){
-  try{S=await api('/api/state'+(year?'?year='+year:''));$('alert').innerHTML='';render();
+  try{
+    const sent=Offline.queue().length?await Offline.flush():0;
+    S=await api('/api/state'+(year?'?year='+year:''),'GET',undefined,false,Offline.enabled()&&S?8000:Offline.last()?5000:undefined);
+    Offline.off=false;Offline.keep(S);Offline.overlay(S);$('alert').innerHTML='';render();
+    if(sent)toast(sent===1?t('1 movement sent'):t('{n} movements sent',{n:sent}));
     if(!S.empty&&S.access==='open'&&!S.me&&!asked&&S.users.length){asked=true;S.users.length>1?whoForm():remember(S.users[0])}}
-  catch(e){alertBox(e.message)}
+  catch(e){
+    const old=e.offline?Offline.last():null;
+    if(!old){alertBox(e.message);return}
+    if(year&&S&&!S.saved)toast(t('Offline you only see the current year.'));
+    year=null;Offline.off=true;S=Offline.overlay(old);$('alert').innerHTML='';render();
+  }
 }
 const alertBox=m=>{$('alert').innerHTML=`<div class="note bad">${esc(m)}</div>`;scrollTo(0,0)};
 function remember(n){who=n;try{localStorage.setItem('who',n)}catch{}if(S)S.me=n}
@@ -70,6 +81,7 @@ const curYear=()=>+S.month.slice(0,4);
 const NAV=()=>({today:t('Today'),movements:t('Movements'),trends:t('Trends'),accounts:t('Accounts'),budget:t('Budget')});
 const ADD=()=>({tx:t('Add expense'),deposits:t('Add deposit'),extras:t('Add one-off'),transfers:t('Move leftover'),moves:t('Move money')});
 function render(){
+  Offline.banner();
   $('nav').hidden=!!S.empty;$('add').hidden=!!S.empty||view==='budget';
   if(S.empty){Setup.render();return}
   currency(S.currency);const names=NAV();
@@ -125,7 +137,7 @@ movements(){
   h+=`<div class="sheet" style="margin-top:12px"><div class="row sum"><span>${L.length===1?t('1 movement'):t('{n} movements',{n:L.length})}</span><span class="amt">${eur(sum(L.map(x=>x.amount)))}</span></div></div>`;
   let last='';const G=[];
   for(const x of L){if(x.date!==last){G.push([x.date,[]]);last=x.date}G.at(-1)[1].push(x)}
-  return h+G.map(([d,xs])=>`<h2>${cap(dlong(d))}</h2><div class="sheet">${xs.map(x=>`<button class="row" data-edit="${x.id}"><b>${esc(x.note||what(x))}</b><span class="amt">${eur(x.amount)}</span><span class="sub"><span>${esc([x.note?what(x):'',box(x.account)?.name].filter(Boolean).join(', '))}</span><span>${esc(cap(x.by_user))}</span></span></button>`).join('')}</div>`).join('');
+  return h+G.map(([d,xs])=>`<h2>${cap(dlong(d))}</h2><div class="sheet">${xs.map(x=>`<button class="row" data-edit="${x.id}"><b>${esc(x.note||what(x))}</b><span class="amt">${eur(x.amount)}</span><span class="sub"><span>${esc([x.note?what(x):'',box(x.account)?.name].filter(Boolean).join(', '))}</span><span>${x.error?`<span class="neg">${esc(x.error)}</span>`:x.pending?t('To be sent'):esc(cap(x.by_user))}</span></span></button>`).join('')}</div>`).join('');
 },
 trends(){
   const a=S.actual,upto=S.year<curYear()?12:S.year>curYear()?0:+S.month.slice(5);
@@ -256,8 +268,8 @@ function form({title,intro='',fields,ok=t('Save'),save,del,delText=t('Delete')})
   D.showModal();
   const first=fm.querySelector('.amount input');if(first&&!first.value)first.focus();
 }
-const send=(kind,x,o)=>api('/api/'+kind+(x?'/'+x.id:''),x?'PUT':'POST',o);
-const drop=(kind,x,msg)=>x&&(async()=>{const r=await api(`/api/${kind}/${x.id}`,'DELETE');return typeof msg==='function'?msg(r.result):msg});
+const send=(kind,x,o)=>x?.pending?Offline.change(x.pending,o):!x&&['tx','deposits','extras','transfers','moves'].includes(kind)?Offline.add(kind,o):api('/api/'+kind+(x?'/'+x.id:''),x?'PUT':'POST',o);
+const drop=(kind,x,msg)=>x&&(async()=>{if(x.pending){Offline.remove(x.pending);return typeof msg==='function'?msg('deleted'):msg}const r=await api(`/api/${kind}/${x.id}`,'DELETE');return typeof msg==='function'?msg(r.result):msg});
 const catOpts=also=>S.cats.filter(c=>!c.archived||c.id===also).map(c=>[String(c.id),c.name]);
 const monthOpts=()=>{const o=[];for(let m=S.start<addM(S.month,-1)?addM(S.month,-1):S.start,i=0;i<14;i++,m=addM(m,1))o.push([m,mname(m)]);return o};
 const planned=()=>t('Saved: {p}% savings planned',{p:nf.format(S.annual.saving_pct)});
@@ -316,8 +328,9 @@ function perForm(p){const x=p?.terms||{salary:null,months:12,share:100,vouchers:
 }
 function setForm(){
   form({title:t('General'),fields:[{k:'lang',l:t('Language'),t:'select',o:Object.entries(LANGS),v:LANG,hint:t('Only on this device.')},{k:'currency',l:t('Currency'),t:'select',o:[...new Set([S.currency,...CURRENCIES])].map(c=>[c,c]),v:S.currency,hint:t('It changes the symbol, it does not convert the amounts.')},{k:'goal',l:t('Savings goal in %'),t:'number',v:S.annual.goal},{k:'bonus',l:t('Other income per year'),t:'amount',v:S.annual.bonus,opt:1,hint:t('Refunds, benefits or bonuses that go into the shared budget. Leave empty if there are none.')},
-    {k:'start',l:t('First month'),t:'select',o:[...Array(14)].map((_,i)=>addM(S.real_today.slice(0,7),1-i)).concat(S.start).filter((m,i,a)=>a.indexOf(m)===i).sort().map(m=>[m,mname(m)]),v:S.start},{k:'savings',l:t('Starting savings'),t:'amount',v:S.annual.opening_savings,opt:1}],
-   save:async o=>{const l=o.lang;delete o.lang;await api('/api/settings','PUT',o);setLang(l);return t('Saved')}});
+    {k:'start',l:t('First month'),t:'select',o:[...Array(14)].map((_,i)=>addM(S.real_today.slice(0,7),1-i)).concat(S.start).filter((m,i,a)=>a.indexOf(m)===i).sort().map(m=>[m,mname(m)]),v:S.start},{k:'savings',l:t('Starting savings'),t:'amount',v:S.annual.opening_savings,opt:1},
+    ...(Offline.supported?[{k:'offline',l:t('Work offline on this device'),t:'check',v:Offline.enabled(),hint:t('The last figures stay on the device, and whoever unlocks it can read them without the password.')}]:[])],
+   save:async o=>{const l=o.lang;delete o.lang;const f=o.offline;delete o.offline;await api('/api/settings','PUT',o);setLang(l);if(f!==undefined)Offline.setEnabled(f);return t('Saved')}});
 }
 function accessForm(){
   form({title:t('Access'),intro:t('Without passwords anyone on your home network can see and change everything. Never do this if the app can be reached from the internet.'),fields:[{k:'mode',l:t('Who can open the app?'),t:'opts',o:[['open',t('Without password')],['password',t('With a password each')]],v:S.access},
@@ -326,11 +339,11 @@ function accessForm(){
 }
 function whoForm(){form({title:t('Who uses this device?'),intro:t('It is used to note who adds the expenses. You can change it in Budget.'),fields:[{k:'who',l:t('Name'),t:'opts',o:S.users.map(u=>[u,cap(u)]),v:S.me}],save:async o=>{remember(o.who);return t('Hello {name}',{name:cap(o.who)})}})}
 function balanceForm(){form({title:t('Write off the difference'),intro:t('{a} will be added to or taken from the starting savings, so that the accounts reconcile again. Do it only after looking for a forgotten movement.',{a:eur(S.balance.check)}),fields:[],ok:t('Write off'),save:async()=>{await api('/api/settings','PUT',{balance_now:true});return t('The accounts reconcile')}})}
-function resetForm(){form({title:t('Delete everything and start over?'),intro:t('Budgets, movements and accounts are deleted and the setup starts again. A safety copy is kept in the backup folder on the server.'),fields:[{k:'sure',l:t('I want to delete everything'),t:'check',v:false}],ok:t('Delete everything'),save:async o=>{if(!o.sure)throw new Error(t('Tick the box to confirm.'));await api('/api/reset','POST',{confirm:true});Setup.clear();view='today';year=mon=null;fcat=acat='';asked=false}})}
+function resetForm(){form({title:t('Delete everything and start over?'),intro:t('Budgets, movements and accounts are deleted and the setup starts again. A safety copy is kept in the backup folder on the server.'),fields:[{k:'sure',l:t('I want to delete everything'),t:'check',v:false}],ok:t('Delete everything'),save:async o=>{if(!o.sure)throw new Error(t('Tick the box to confirm.'));await api('/api/reset','POST',{confirm:true});Setup.clear();view='today';year=mon=null;fcat=acat='';asked=false;Offline.forget()}})}
 function restoreFile(){
   const i=document.createElement('input');i.type='file';i.accept='.db';
   i.onchange=()=>{const f=i.files[0];if(!f)return;
-    const go=async rep=>{await api('/api/restore'+(rep?'?replace=1':''),'POST',f,true);Setup.clear();view='today';year=mon=null;fcat=acat='';asked=false;return t('Copy restored')};
+    const go=async rep=>{await api('/api/restore'+(rep?'?replace=1':''),'POST',f,true);Setup.clear();view='today';year=mon=null;fcat=acat='';asked=false;Offline.forget();return t('Copy restored')};
     if(!S.empty)form({title:t('Replace everything?'),intro:t('What is in the app now is replaced by {file}. A safety copy is kept in the backup folder on the server.',{file:esc(f.name)}),fields:[],ok:t('Replace'),save:()=>go(1)});
     else go(0).then(async m=>{await load();toast(m)}).catch(e=>alertBox(e.message))};
   i.click();
@@ -357,7 +370,7 @@ $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.
   else if(d.go){view=d.go;render();scrollTo(0,0)}
   else if(d.cat){acat=d.cat;view='trends';render();scrollTo(0,0)}
   else if(d.seg){seg=d.seg;render()}
-  else if(d.edit)FORMS[seg](S[seg].find(x=>x.id===+d.edit));
+  else if(d.edit)FORMS[seg](S[seg].find(x=>String(x.id)===d.edit));
   else if(d.acc)accForm(S.accounts.find(a=>a.id===+d.acc));
   else if(d.bcat)catForm(cat(+d.bcat));
   else if(d.fix)fixForm(S.fixed.find(f=>f.id===+d.fix));
@@ -369,5 +382,7 @@ $('view').onchange=e=>{if(S.empty)return;const v=e.target.value;switch(e.target.
 $('dlg').addEventListener('click',e=>{if(e.target===$('dlg'))$('dlg').close()});
 let rw=innerWidth;addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWidth;if(S&&!S.empty&&view==='trends')charts()}});
 const refresh=()=>{if(S?.empty||document.hidden||$('dlg').open||['SELECT','INPUT'].includes(document.activeElement?.tagName)||document.querySelector('.tip'))return;load()};
-setInterval(refresh,30000);document.addEventListener('visibilitychange',refresh);
+setInterval(refresh,30000);addEventListener('online',refresh);
+$('net').onclick=e=>{if(!e.target.closest('[data-net]'))return;if(/ContiDiCasa/.test(navigator.userAgent))location.href='conti://connect';else load()};
+document.addEventListener('visibilitychange',refresh);
 locale();load();

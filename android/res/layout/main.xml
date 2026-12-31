@@ -19,6 +19,7 @@
             <Button android:id="@+id/first" style="@style/Main" android:visibility="gone" />
             <Button android:id="@+id/second" style="@style/Other" android:visibility="gone" />
             <Button android:id="@+id/third" style="@style/Other" android:visibility="gone" />
+            <Button android:id="@+id/fourth" style="@style/Other" android:visibility="gone" />
         </LinearLayout>
     </ScrollView>
 </FrameLayout>

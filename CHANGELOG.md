@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.3.0 — 2026-12-31
+- Works offline over HTTPS: the page opens from the copy on the device, and new entries are sent when the connection is back
+- Android app 1.1.0: "Use offline" when the server cannot be reached
+
 ## v2.2.0 — 2026-12-31
 - Android app: opens the page full screen and turns Tailscale on when it is needed
 - Colours that also work on older browsers

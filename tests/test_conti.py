@@ -176,6 +176,31 @@ class Ledger(unittest.TestCase):
         self.assertEqual([a["balance"] for a in s["accounts"]], [105000 - 50000 * 2 - 10000 * 2, 5000 + 50000])
         self.assertEqual(s["balance"]["check"], 0)
 
+    def test_entry_sent_twice(self):
+        (food, _), s = self.ids()
+        e = {"date": "2030-01-10", "cat": food, "amount": 500, "uid": "abc", "ledger": s["ledger"]}
+        first = self.ok("/api/tx", "POST", e)["id"]
+        self.assertEqual(self.ok("/api/tx", "POST", e)["id"], first)
+        self.ok(f"/api/tx/{first}", "DELETE")
+        self.ok("/api/tx", "POST", e)                                   # deleted by someone else: it does not come back
+        self.assertEqual(self.state()["tx"], [])
+        self.assertEqual(self.call("/api/tx", "POST", {**e, "uid": "new", "ledger": "another"})[0], 400)
+
+    def test_offline_entry_and_balance_checked_in_between(self):
+        (food, _), s = self.ids()
+        bank = s["accounts"][0]["id"]
+        written = S.now()
+        self.ok(f"/api/accounts/{bank}", "PUT", {"name": "Bank", "kind": "account", "balance": 104500})
+        self.ok("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 500, "account": bank, "uid": "x", "written": written})
+        self.assertEqual((self.bank(), self.state()["balance"]["check"]), (104500, 0))
+
+    def test_interface_without_sign_in(self):
+        a = self.state()["people"][0]["id"]
+        self.ok("/api/access", "PUT", {"mode": "password", "passwords": {str(a): "secret1"}})
+        for f in S.CODE_FILES:
+            self.assertEqual(self.call(f)[0], 200, f)
+        self.assertEqual([self.call(f)[0] for f in ("/", "/api/state", "/api/backup")], [401] * 3)
+
     def test_deleted_account(self):
         (food, _), s = self.ids()
         bank, card = (a["id"] for a in s["accounts"])
@@ -318,7 +343,7 @@ class Translations(unittest.TestCase):
         js = (APP / "static" / "i18n.js").read_text()
         known = {json.loads(k) for k in re.findall(r'^("(?:[^"\\]|\\.)*"):', js, re.M)}
         used = set()
-        for f in ("app.js", "setup.js"):
+        for f in ("app.js", "setup.js", "offline.js"):
             s = (APP / "static" / f).read_text()
             used |= {m.replace("\\'", "'") for m in re.findall(r"(?<![\w$.])t\('((?:[^'\\]|\\.)*)'", s)}
         py = (APP / "server.py").read_text()

@@ -20,6 +20,7 @@
     <string name="silent_text">Potrebbe essere spento, oppure il telefono non è sulla rete giusta.</string>
     <string name="other_title">Qui non c\'è Conti di casa</string>
     <string name="other_text">A questo indirizzo risponde qualcos\'altro. Controlla indirizzo e porta.</string>
+    <string name="work_offline">Usa offline</string>
     <string name="try_again">Riprova</string>
     <string name="change_address">Cambia indirizzo</string>
     <string name="cannot_open">Da qui non si può aprire.</string>

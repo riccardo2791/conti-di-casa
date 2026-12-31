@@ -86,15 +86,16 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8087/api/setup",
 
 for apk in ("conti-test.apk", "faketailscale-test.apk"):
     print(adb("install", "-r", os.path.join(ROOT, "android", "out", apk)))
+adb("reverse", "tcp:8087", "tcp:8087")      # the page works offline only on https or on the phone's own address
 start()
 wait("Where is your server?")
 shot("1-address")
 for _ in range(5):           # the first start is slow: write again if the keyboard was not ready
     tap("Address")
     time.sleep(3)
-    adb("shell", "input", "text", "10.0.2.2:8087")
+    adb("shell", "input", "text", "127.0.0.1:8087")
     time.sleep(1)
-    if 'text="10.0.2.2:8087"' in screen():
+    if 'text="127.0.0.1:8087"' in screen():
         break
     adb("shell", "input", "keyevent", "MOVE_END", *["DEL"] * 20)
 tap("Connect")
@@ -115,28 +116,56 @@ wait("Tailscale is off")
 shot("3-tailscale-off")
 step("server not reachable")
 
+tap("Use offline")
+wait("You are offline", 40)
+shot("4-offline")
+tap("Add expense")
+wait("New expense")
+time.sleep(2)
+adb("shell", "input", "text", "12.5")
+time.sleep(1)
+if "mInputShown=true" in adb("shell", "dumpsys", "input_method"):
+    adb("shell", "input", "keyevent", "BACK")
+time.sleep(1)
+tap("Groceries")
+tap("No account")
+tap("Add")
+wait("will be sent")
+wait("€387.50")
+shot("5-offline-expense")
+tap("Connect")
+wait("Tailscale is off")
+step("offline: page opened, expense written, back to Tailscale")
+
 adb("logcat", "-c")
 tap("Turn on Tailscale")
 time.sleep(4)
 if "com.tailscale.ipn.CONNECT_VPN" not in adb("logcat", "-d", "-s", "FakeTailscale"):
     raise SystemExit("Tailscale did not receive the request")
 web = server()          # Tailscale is up: the server can be reached
-wait("Groceries", 40)
-step("Tailscale turned on and page back by itself")
+wait("€387.50", 40)
+for _ in range(20):
+    tx = json.load(urllib.request.urlopen("http://127.0.0.1:8087/api/state"))["tx"]
+    if tx:
+        break
+    time.sleep(1)
+if [x["amount"] for x in tx] != [1250]:
+    raise SystemExit(f"offline expense not sent: {tx}")
+step("Tailscale turned on, page back by itself, offline expense sent")
 
 web.kill(); web.wait()
 adb("shell", "input", "keyevent", "HOME")
 start()
 tap("Turn on Tailscale")
 wait("It did not turn on by itself", 60)
-shot("4-open-tailscale")
+shot("6-open-tailscale")
 step("fallback when Tailscale does not react")
 
 web = server("anna:secret1")
 adb("shell", "am", "force-stop", APP)
 start()
 wait("Sign in")
-shot("5-sign-in")
+shot("7-sign-in")
 tap("Name")
 adb("shell", "input", "text", "anna")
 adb("shell", "input", "keyevent", "TAB")
@@ -171,5 +200,5 @@ else:
     shot("failed")
     raise SystemExit("no download: " + files)
 step("download: " + files.strip())
-shot("6-download")
+shot("8-download")
 web.kill()
