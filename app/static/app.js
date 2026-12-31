@@ -337,6 +337,15 @@ function restoreFile(){
 }
 function setLang(l){storeLang(l);locale()}
 
+/* The Android app calls this on the back button: true if there was something to close or go back from. */
+function goBack(){
+  if($('dlg').open){$('dlg').close();return true}
+  if(!S)return false;
+  if(S.empty){const b=document.querySelector('[data-nav="-1"]');b?.click();return !!b}
+  if(view==='today')return false;
+  view='today';render();scrollTo(0,0);return true;
+}
+
 /* ---------------------------------------------------------------- events */
 const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm,moves:moneyForm};
 const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,access:accessForm,who:whoForm,balance:balanceForm,reset:resetForm};

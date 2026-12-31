@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connecting">Mi collego…</string>
+    <string name="turning_on">Accendo Tailscale…</string>
+    <string name="address_title">Dove si trova il server?</string>
+    <string name="address_text">Scrivi l\'indirizzo con cui apri Conti di casa, per esempio server.tailnet.ts.net:8444 oppure 192.168.1.10:8087.</string>
+    <string name="address_hint">Indirizzo</string>
+    <string name="bad_address">Questo indirizzo non è valido.</string>
+    <string name="connect">Collega</string>
+    <string name="cancel">Annulla</string>
+    <string name="off_title">Tailscale è spento</string>
+    <string name="off_text">Serve per raggiungere il tuo server.</string>
+    <string name="off_failed">Non si è acceso da solo. Aprilo, attivalo e torna qui.</string>
+    <string name="turn_on">Accendi Tailscale</string>
+    <string name="open_tailscale">Apri Tailscale</string>
+    <string name="missing_title">Manca Tailscale</string>
+    <string name="missing_text">Questo indirizzo si raggiunge solo con Tailscale. Installalo e accedi con il tuo account.</string>
+    <string name="install">Installa Tailscale</string>
+    <string name="silent_title">Il server non risponde</string>
+    <string name="silent_text">Potrebbe essere spento, oppure il telefono non è sulla rete giusta.</string>
+    <string name="other_title">Qui non c\'è Conti di casa</string>
+    <string name="other_text">A questo indirizzo risponde qualcos\'altro. Controlla indirizzo e porta.</string>
+    <string name="try_again">Riprova</string>
+    <string name="change_address">Cambia indirizzo</string>
+    <string name="cannot_open">Da qui non si può aprire.</string>
+    <string name="sign_in">Accedi</string>
+    <string name="name">Nome</string>
+    <string name="password">Password</string>
+    <string name="downloaded">Salvato in Download: %1$s</string>
+    <string name="not_downloaded">Il download non è riuscito. Riprova.</string>
+</resources>

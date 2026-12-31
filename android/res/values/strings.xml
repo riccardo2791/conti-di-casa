@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Conti di casa</string>
+    <string name="connecting">Connecting…</string>
+    <string name="turning_on">Turning on Tailscale…</string>
+    <string name="address_title">Where is your server?</string>
+    <string name="address_text">Write the address you open Conti di casa with, for example server.tailnet.ts.net:8444 or 192.168.1.10:8087.</string>
+    <string name="address_hint">Address</string>
+    <string name="bad_address">This address is not valid.</string>
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+    <string name="off_title">Tailscale is off</string>
+    <string name="off_text">It is needed to reach your server.</string>
+    <string name="off_failed">It did not turn on by itself. Open it, switch it on and come back here.</string>
+    <string name="turn_on">Turn on Tailscale</string>
+    <string name="open_tailscale">Open Tailscale</string>
+    <string name="missing_title">Tailscale is missing</string>
+    <string name="missing_text">This address can only be reached with Tailscale. Install it and sign in with your account.</string>
+    <string name="install">Install Tailscale</string>
+    <string name="silent_title">The server is not answering</string>
+    <string name="silent_text">It may be off, or this phone may not be on the right network.</string>
+    <string name="other_title">This is not Conti di casa</string>
+    <string name="other_text">Something answers at this address, but it is not the app. Check the address and the port.</string>
+    <string name="try_again">Try again</string>
+    <string name="change_address">Change address</string>
+    <string name="cannot_open">It cannot be opened from here.</string>
+    <string name="sign_in">Sign in</string>
+    <string name="name">Name</string>
+    <string name="password">Password</string>
+    <string name="downloaded">Saved in Downloads: %1$s</string>
+    <string name="not_downloaded">The download did not work. Try again.</string>
+</resources>

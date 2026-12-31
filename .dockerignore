@@ -3,6 +3,7 @@
 .env
 data
 docs
+android
 tests
 **/__pycache__
 *.md

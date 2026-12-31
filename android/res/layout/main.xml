@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:background="@color/page">
+    <WebView android:id="@+id/web" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="invisible" />
+    <ScrollView android:id="@+id/gate" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:background="@color/page" android:clickable="true" android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"
+            android:gravity="center_vertical" android:padding="28dp">
+            <ImageView android:layout_width="72dp" android:layout_height="72dp" android:src="@drawable/house" android:importantForAccessibility="no" />
+            <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="20dp"
+                android:textColor="@color/ink" android:textSize="26sp" android:textStyle="bold" android:accessibilityLiveRegion="polite" />
+            <TextView android:id="@+id/text" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp"
+                android:textColor="@color/muted" android:textSize="17sp" android:lineSpacingMultiplier="1.15" />
+            <ProgressBar android:id="@+id/busy" android:layout_width="40dp" android:layout_height="40dp" android:layout_marginTop="20dp" />
+            <EditText android:id="@+id/address" android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="20dp"
+                android:hint="@string/address_hint" android:inputType="textUri" android:imeOptions="actionGo" android:maxLines="1"
+                android:textColor="@color/ink" android:textColorHint="@color/muted" android:background="@drawable/field" android:paddingHorizontal="14dp"
+                android:importantForAutofill="no" android:visibility="gone" />
+            <Button android:id="@+id/first" style="@style/Main" android:visibility="gone" />
+            <Button android:id="@+id/second" style="@style/Other" android:visibility="gone" />
+            <Button android:id="@+id/third" style="@style/Other" android:visibility="gone" />
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>
