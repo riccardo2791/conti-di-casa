@@ -148,13 +148,12 @@ step("sign-in, remembered at the next start")
 
 tap("Budget")
 wait("Total per month")
-for _ in range(12):
-    if 'text="Download a copy"' in screen() or 'content-desc="Download a copy"' in screen():
+for _ in range(20):          # the page lists what is off screen too: scroll until it is really visible
+    m = re.search(r'(?:text|content-desc)="Download a copy"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
+    if m and 400 < int(m[2]) and int(m[4]) < 1800 and int(m[4]) - int(m[2]) > 40:
         break
-    adb("shell", "input", "swipe", "300", "1100", "300", "300", "200")
+    adb("shell", "input", "swipe", "300", "1300", "300", "800", "400")
     time.sleep(1)
-adb("shell", "input", "swipe", "300", "900", "300", "600", "300")
-time.sleep(1)
 tap("Download a copy")
 for _ in range(20):
     files = adb("shell", "ls", "/sdcard/Download")

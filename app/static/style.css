@@ -1,9 +1,8 @@
 /* The idea: the pale green page of an old accounts ledger, with the red line of its margin.
    What you remember is each category's bar: the fill is what has been spent, the tick is today. */
 :root{color-scheme:light dark;
---page:light-dark(#e6efe6,#0f1914);--sheet:light-dark(#f8fbf7,#17241d);--rule:light-dark(#c4d6c7,#2b3f34);
---ink:light-dark(#14251c,#e4eee7);--mut:light-dark(#4c6355,#9ab3a4);--green:light-dark(#1d5a41,#1d5a41);--fill:light-dark(#2f7d5b,#4fa67e);
---red:light-dark(#b3261e,#ff8f85);--ochre:light-dark(#b7791f,#e0a640);--track:light-dark(#d5e3d7,#293b31);--soft:light-dark(#d9e7db,#22352b);--margin:light-dark(#d98880,#7d4a45)}
+--page:#e6efe6;--sheet:#f8fbf7;--rule:#c4d6c7;--ink:#14251c;--mut:#4c6355;--green:#1d5a41;--fill:#2f7d5b;--red:#b3261e;--ochre:#b7791f;--track:#d5e3d7;--soft:#d9e7db;--margin:#d98880}
+@media(prefers-color-scheme:dark){:root{--page:#0f1914;--sheet:#17241d;--rule:#2b3f34;--ink:#e4eee7;--mut:#9ab3a4;--green:#1d5a41;--fill:#4fa67e;--red:#ff8f85;--ochre:#e0a640;--track:#293b31;--soft:#22352b;--margin:#7d4a45}}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
 html{scroll-padding-top:70px}
@@ -59,7 +58,7 @@ nav button[aria-current=page]{color:var(--ink);font-weight:700;box-shadow:inset 
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
 /* entry window */
-dialog{border:0;padding:0;background:var(--page);color:inherit;width:min(560px,100%);max-width:100%;max-height:94dvh;border-radius:14px 14px 0 0;margin:auto auto 0}
+dialog{border:0;padding:0;background:var(--page);color:inherit;width:min(560px,100%);max-width:100%;max-height:94vh;max-height:94dvh;border-radius:14px 14px 0 0;margin:auto auto 0}
 @media(min-width:700px){dialog{margin:auto;border-radius:12px}}
 dialog::backdrop{background:rgb(8 20 14/.55)}
 dialog form{padding:16px 16px calc(16px + env(safe-area-inset-bottom));display:grid;gap:14px}
