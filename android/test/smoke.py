@@ -1,4 +1,5 @@
 """Drives the app on an emulator: address, page, sign-in, server off, Tailscale turned on. Run by the workflow."""
+import atexit
 import json
 import os
 import re
@@ -16,11 +17,16 @@ DATA = tempfile.mkdtemp()
 
 
 def adb(*a):
-    return subprocess.run(["adb", *a], capture_output=True, text=True, timeout=90).stdout
+    try:
+        return subprocess.run(["adb", *a], capture_output=True, text=True, timeout=60).stdout
+    except subprocess.TimeoutExpired:
+        return ""
 
 
 def server(users=""):
-    p = subprocess.Popen([sys.executable, "server.py"], cwd=os.path.join(ROOT, "app"), env={**os.environ, "DATA_DIR": DATA, "USERS": users, "PORT": "8087"})
+    p = subprocess.Popen([sys.executable, "server.py"], cwd=os.path.join(ROOT, "app"), env={**os.environ, "DATA_DIR": DATA, "USERS": users, "PORT": "8087"},
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    atexit.register(p.kill)      # a server left running would keep the workflow waiting
     for _ in range(50):
         try:
             urllib.request.urlopen("http://127.0.0.1:8087/healthz")
@@ -31,6 +37,7 @@ def server(users=""):
 
 
 def screen():
+    adb("shell", "rm", "-f", "/sdcard/ui.xml")
     adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
     return adb("shell", "cat", "/sdcard/ui.xml")
 
