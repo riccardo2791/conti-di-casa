@@ -1,4 +1,4 @@
-# Immagine minimale: Python standard + SQLite, nessuna dipendenza esterna (~60 MB)
+# Minimal image: Python standard library + SQLite, no external dependencies
 FROM python:3.13-alpine
 
 RUN apk add --no-cache tzdata \

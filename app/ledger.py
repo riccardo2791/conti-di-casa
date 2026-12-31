@@ -1,9 +1,9 @@
-"""Tutti i calcoli, in centesimi. Nessun accesso alla rete: riceve la connessione al database.
+"""All the maths, in cents. No network access: it only receives the database connection.
 
-Identità su cui si regge il bilancio:
-  conti + crediti - debiti  =  risparmio  +  residui delle categorie
-                               + budget non ancora maturato nel mese + spese fisse non ancora addebitate
-La differenza tra i due lati è "da_quadrare": zero quando ogni movimento è stato registrato.
+The identity the whole ledger rests on:
+  accounts + credits - debts  =  savings + category leftovers
+                                 + budget of the days still to come this month + fixed costs not charged yet
+The difference between the two sides is "check": zero when every movement has been recorded.
 """
 import calendar
 import datetime as dt
@@ -32,7 +32,7 @@ def days_in(m):
 
 
 def at(series, m, default=None):
-    """Valore in vigore nel mese m; series = [(mese di partenza, valore)] in ordine."""
+    """Value in force in month m; series = [(first month, value)] in order."""
     val = default
     for start, v in series:
         if start > m:
@@ -46,7 +46,7 @@ def rnd(x):
 
 
 def quota(salary, share, vouchers, step):
-    """Quota mensile per il conto comune: stipendio x % - buoni pasto, arrotondata al passo (centesimi)."""
+    """Monthly share for the joint account: salary x % - deduction, rounded to the step (cents)."""
     raw = Decimal(salary) * Decimal(str(share)) / 100 - vouchers
     return rnd(raw / step) * step if step else rnd(raw)
 
@@ -58,7 +58,7 @@ def rows(con, sql, *a):
 def compute(con, today, year=None):
     S = {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}
     if "start" not in S:
-        return {"empty": True}
+        return {"empty": True, "real_today": today.isoformat()}
     start = S["start"]
     first = dt.date(int(start[:4]), int(start[5:]), 1)
     real_today, today = today, max(today, first)
@@ -98,25 +98,25 @@ def compute(con, today, year=None):
         return at(f["series"], m, 0)
 
     def fixed_paid(f, m):
-        """Una spesa fissa conta solo dal giorno di addebito."""
+        """A fixed cost counts only from the day it is charged."""
         if m < cur:
             return fix(f, m)
-        if m > cur or today.day < min(f["day"], days_in(m)):
+        if m > cur or real_today < first or today.day < min(f["day"], days_in(m)):
             return 0
         return fix(f, m)
 
-    past = months(start, cur)            # dal primo mese a quello corrente compreso
+    past = months(start, cur)            # from the first month to the current one, included
     ymonths = [m for m in months(f"{year}-01", f"{year}-12")]
     frac = Decimal(today.day) / days_in(cur)
 
-    # ---- categorie
+    # ---- categories
     out_cats, today_total, end_total = [], Decimal(0), 0
     for c in cats:
         carry = c["opening"] + sum(bud(c, m) - spent.get((c["id"], m), 0) + moved.get((c["id"], m), 0) for m in past[:-1])
         b, s, mv = bud(c, cur), spent.get((c["id"], cur), 0), moved.get((c["id"], cur), 0)
         now = Decimal(carry + mv - s) + b * frac
         end = carry + mv + b - s
-        # serie dell'anno scelto
+        # series for the chosen year
         run = c["opening"] + sum(bud(c, m) - spent.get((c["id"], m), 0) + moved.get((c["id"], m), 0)
                                  for m in months(start, add_months(f"{year}-01", -1)))
         ser = {"opening": run, "budget": [], "spent": [], "moved": [], "left": []}
@@ -139,12 +139,12 @@ def compute(con, today, year=None):
     b_cur = cat_budget(cur)
     unpaid = sum(fix(f, cur) - fixed_paid(f, cur) for f in fixed)
 
-    # ---- risparmio: iniziale + versamenti - budget di tutti i mesi iniziati - spese straordinarie
+    # ---- savings: opening + deposits - budgets of every month started - one-off costs
     dep_all = sum(a for (p, m), a in paid_in.items() if m <= cur)
     savings = int(S.get("savings", 0)) + dep_all - sum(cat_budget(m) + fix_total(m) for m in past) \
         - sum(a for m, a in extra.items() if m <= cur)
     accounts = rows(con, "SELECT * FROM accounts ORDER BY pos,id")
-    money = sum(-a["balance"] if a["kind"] == "debito" else a["balance"] for a in accounts)
+    money = sum(-a["balance"] if a["kind"] == "debt" else a["balance"] for a in accounts)
     total = money - savings
     now_balance = Decimal(total - unpaid) - b_cur * (1 - frac)
     balance = {"money": money, "savings": savings, "total": total, "unpaid": unpaid, "after_fixed": total - unpaid,
@@ -152,7 +152,7 @@ def compute(con, today, year=None):
                "check": rnd(now_balance - today_total),
                "core": rnd(sum((Decimal(c["carry"] - c["spent"]) + c["budget"] * frac for c in out_cats if c["core"]), Decimal(0)))}
 
-    # ---- persone
+    # ---- people
     out_people = []
     for p in people:
         t = at(p["series"], cur) or (p["series"][0][1] if p["series"] else None)
@@ -165,16 +165,17 @@ def compute(con, today, year=None):
             mm.append({"in": paid_in.get((p["id"], m), 0), "quota": q})
         out_people.append({"id": p["id"], "name": p["name"], "terms": t, "months": mm})
 
-    # ---- spese fisse
+    # ---- fixed costs
     out_fixed = [{"id": f["id"], "name": f["name"], "day": f["day"], "invest": f["invest"], "amount": fix(f, cur),
-                  "paid": fixed_paid(f, cur) == fix(f, cur) and today.day >= min(f["day"], days_in(cur)),
+                  "paid": real_today >= first and today.day >= min(f["day"], days_in(cur)),
                   "year": {"plan": [fix(f, m) if m >= start else 0 for m in ymonths],
                            "paid": [fixed_paid(f, m) if m >= start else 0 for m in ymonths]}} for f in fixed]
 
-    # ---- piano dell'anno e consuntivo
+    # ---- plan for the year (always 12 months, even if the ledger starts mid-year) and actuals
     bonus = int(S.get("bonus", 0))
-    plan = [cat_budget(m) + fix_total(m) if m >= start else 0 for m in ymonths]
-    invest = sum(sum(f["year"]["plan"]) for f in out_fixed if f["invest"])
+    full = [max(m, start) for m in ymonths]
+    plan = [cat_budget(m) + fix_total(m) for m in full]
+    invest = sum(fix(f, m) for f in fixed if f["invest"] for m in full)
     earn = common = personal = 0
     ref = min(max(cur, f"{year}-01"), f"{year}-12")
     for p in people:
@@ -184,12 +185,11 @@ def compute(con, today, year=None):
             common += t["quota"] * t["months"]
             personal += (t["salary"] - t["quota"]) * t["months"]
     margin = common + bonus - sum(plan)
-    annual = {"plan": plan, "plan_total": sum(plan), "invest": invest, "earn": earn, "common": common, "personal": personal,
+    annual = {"plan_total": sum(plan), "invest": invest, "earn": earn, "common": common, "personal": personal,
               "bonus": bonus, "margin": margin, "saving": margin + invest,
               "saving_pct": round((margin + invest) / earn * 100, 2) if earn else 0,
               "saving_all_pct": round((margin + invest + personal) / earn * 100, 2) if earn else 0,
-              "goal": float(S.get("goal", 20)),
-              "cat_budget": [cat_budget(m) if m >= start else 0 for m in ymonths]}
+              "goal": float(S.get("goal", 20)), "opening_savings": int(S.get("savings", 0))}
     ein = sum(x["in"] for p in out_people for x in p["months"])
     espent = sum(sum(c["year"]["spent"]) for c in out_cats)
     efix = sum(sum(f["year"]["paid"]) for f in out_fixed if not f["invest"])
@@ -201,4 +201,4 @@ def compute(con, today, year=None):
     return {"today": today.isoformat(), "real_today": real_today.isoformat(), "start": start, "month": cur, "year": year,
             "years": list(range(int(start[:4]), today.year + 2)), "cats": out_cats, "fixed": out_fixed, "people": out_people,
             "accounts": accounts, "balance": balance, "annual": annual, "actual": actual,
-            "day_frac": float(frac)}
+            "day_frac": float(frac), "currency": S.get("currency", "EUR")}

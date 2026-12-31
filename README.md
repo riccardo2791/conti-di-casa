@@ -1,87 +1,108 @@
 # Conti di casa
 
-Bilancio familiare condiviso: spese per categoria, residuo giorno per giorno, spese fisse, versamenti, saldi dei conti e quota di risparmio. Sostituisce il foglio SALDO COMUNE con gli stessi calcoli.
+A shared household budget that runs on your own server. Set a monthly budget for each category, record expenses from your phone, and see every day how much is really left.
 
-- **Container minimale**: Python standard + SQLite, nessuna dipendenza esterna.
-- **Installabile come app** sul telefono (Aggiungi a schermata Home).
-- **Nessun dato nel repository**: budget, stipendi e saldi stanno solo nel volume del server. Non caricare qui il foglio Excel.
+| Today | Setup | Trends |
+|---|---|---|
+| ![Today](docs/today.png) | ![Setup](docs/setup.png) | ![Trends](docs/trends.png) |
 
-## Struttura
+- **Guided setup**: income, fixed costs, categories and accounts, in about ten minutes. Everything can be changed later.
+- **Day by day**: budgets mature a little every day, so you know today whether you are ahead or behind.
+- **Several people**: each contributes a share of their salary, with 13 or 14 salaries a year if needed.
+- **It reconciles**: the app compares the money in your accounts with what you recorded and tells you when something is missing.
+- **Changes over time**: a new budget, rent or salary applies from the month you choose and leaves the past alone. Leftovers carry over from year to year.
+- **English and Italian**, any currency with cents, light and dark. Installs on the phone like an app.
+- **Tiny**: Python standard library and SQLite, no external dependencies, no tracking, no outside connections.
 
+## Install
+
+```yaml
+services:
+  conti:
+    image: ghcr.io/riccardo2791/conti-di-casa:latest
+    container_name: conti
+    restart: unless-stopped
+    ports:
+      - "8087:8080"
+    environment:
+      TZ: Europe/Rome
+    volumes:
+      - conti_data:/data
+
+volumes:
+  conti_data:
 ```
-app/server.py          server HTTP + API + database
-app/calcoli.py         tutti i calcoli del bilancio
-app/importa.py         lettura del foglio SALDO COMUNE in .xlsx
-app/xlsx.py            lettura e scrittura di file Excel
-app/static/            interfaccia web
-tests/                 prove automatiche dei calcoli e delle API
-docker-compose.yml     stack per Portainer
-.github/workflows/     prove e build dell'immagine su GitHub Container Registry
-```
 
-## Installazione con Portainer
+Run `docker compose up -d` (or paste it into a Portainer stack) and open `http://SERVER-IP:8087`: the setup starts by itself. The [docker-compose.yml](docker-compose.yml) in this repository also locks the container down a little more.
 
-1. Crea il repository `conti-di-casa` su GitHub e fai il push di questi file sul branch `main`.
-   GitHub Actions costruisce `ghcr.io/riccardo2791/conti-di-casa:latest` (scheda *Actions*).
-2. Se il pacchetto risulta privato, rendilo pubblico (GitHub > Packages > Package settings) oppure aggiungi in Portainer
-   il registry `ghcr.io` con un token `read:packages`, come per il freezer.
-3. In Portainer: *Stacks > Add stack*, incolla `docker-compose.yml` e nelle *Environment variables* imposta
-   `CONTI_USERS` = `riccardo:password,lavinia:password` (senza virgole nelle password),
-   oppure solo i nomi, `riccardo,lavinia`, per entrare senza password (vedi sotto).
-4. Apri `http://IP-DEL-SERVER:8087` e carica il foglio: in Google Fogli *File > Scarica > Microsoft Excel (.xlsx)*.
+Until the setup is complete, anyone who reaches the page can carry it out: do it right after installing.
 
-Per aggiornare: push su `main`, poi in Portainer *Pull and redeploy* sullo stack.
+### Variables
 
-### Senza GitHub Actions
-Nel compose commenta `image:` e usa `build: .`, poi crea lo stack da *Repository* in Portainer puntando al repo.
+| Variable | Meaning |
+|---|---|
+| `TZ` | Time zone, used to decide what day it is |
+| `USERS` | Optional. Empty: access is chosen in the setup and edited in the app. `anna:secret1,luca:secret2`: sign-in managed here. `anna,luca`: names only, no password |
+| `HOSTS` | Optional, only without passwords: other host names you open the app with, separated by commas |
 
-## Senza password
-Con `CONTI_USERS` = `riccardo,lavinia` non c'è login: ogni dispositivo chiede una volta chi lo usa e lo ricorda.
-Chiunque sia collegato alla rete di casa (ospiti sul Wi-Fi compresi) o alla tailnet può vedere e modificare tutto.
-Non usarlo se l'app è raggiungibile da internet. L'app risponde solo a indirizzi IP, nomi locali e `*.ts.net`;
-per altri nomi aggiungi al compose la variabile `HOSTS`.
+## Access and security
 
-## Accesso da fuori casa
-Solo con Tailscale, senza esporre nulla su internet:
+Without passwords, anyone on your network can see and change everything, and the app only answers on IP addresses, local names and `*.ts.net`. With passwords, each person signs in with their name.
+
+**Do not expose it directly to the internet.** From outside, use a VPN. With Tailscale:
+
 ```
 sudo tailscale serve --bg --https=8444 http://localhost:8087
 ```
-L'app è su `https://<nome-server>.<tailnet>.ts.net:8444`. Installala sul telefono da questo indirizzo: serve HTTPS.
 
-## Come funzionano i conti
+The app is then at `https://<server>.<tailnet>.ts.net:8444`. Installing it on the phone needs HTTPS, so do it from this address.
 
-- **Residuo ad oggi** di una categoria = residuo precedente + budget dei mesi passati + budget del mese × giorni trascorsi / giorni del mese − speso.
-- Le **spese fisse** contano dal giorno di addebito, da sole.
-- **Risparmio** = iniziale + versamenti − budget di tutti i mesi iniziati − spese straordinarie.
-- **Saldo ad oggi** = conti − risparmio − spese fisse ancora da addebitare − budget dei giorni che mancano.
-- Se tutto è registrato e i saldi sono aggiornati, il saldo ad oggi è uguale alla somma dei residui. La differenza è **Da quadrare**.
+Forgot the password? Set `USERS` (for example `anna:temporary1`) and restart: it takes over from the passwords kept in the app. You can keep it that way.
 
-I saldi dei conti non cambiano da soli quando aggiungi una spesa: si aggiornano a mano, come nel foglio, ed è questo che permette di accorgersi delle spese dimenticate.
+## Backups
 
-## Backup
-Ogni giorno l'app salva una copia coerente in `backup/conti-AAAA-MM-GG.db` dentro il volume `conti_data`
-(`/var/lib/docker/volumes/<stack>_conti_data/_data/backup/`), ultime 14. Aggiungi quella cartella a restic.
+Once a day the app writes a consistent copy to `backup/conti-YYYY-MM-DD.db` in the volume and keeps the last 14: that folder is what your backup tool should pick up. You can also download a copy from *Budget > Data*, and restore it from the same place or from the first page of the setup.
 
-Per ripristinare: ferma lo stack, sostituisci `conti.db` nel volume con la copia (rinominata `conti.db`), elimina
-`conti.db-wal` e `conti.db-shm` se ci sono, controlla che il proprietario sia l'utente 1000, riavvia.
+## How the figures work
+
+- **Left as of today** in a category = earlier leftover + budgets of past months + this month's budget × days gone / days in the month − spent.
+- **Fixed costs** count by themselves from the day they are charged.
+- **Savings** = starting savings + deposits − budgets of all the months started − one-offs.
+- **Balance as of today** = accounts − savings − fixed costs still to be charged − budget of the days left.
+- When everything is recorded, the balance as of today equals the sum of what is left in the categories. The difference is what is **to reconcile**.
+
+Account balances do not move when you add an expense: you update them by hand, and that is how a forgotten expense shows up.
 
 ## API
-Tutte con autenticazione Basic (senza password: intestazione `X-Utente: riccardo`). Importi in centesimi, date `AAAA-MM-GG`.
 
-| Metodo | Percorso | Uso |
+Amounts are in cents, dates are `YYYY-MM-DD`. With passwords use Basic authentication; without, an optional `X-User: Anna` header says who is writing.
+
+| Method | Path | Use |
 |---|---|---|
-| GET | `/api/state?year=2027` | tutto: residui, saldi, movimenti dell'anno |
-| POST | `/api/tx` `{"date","cat","amount","note"}` | aggiunge una spesa (negativa = rimborso) |
-| POST | `/api/deposits` `{"date","person","amount","note"}` | aggiunge un versamento |
-| POST | `/api/extras`, `/api/transfers` | spesa straordinaria, spostamento tra categorie |
-| PUT / DELETE | `/api/<tipo>/<id>` | modifica / elimina |
-| POST | `/api/import` | importa il foglio .xlsx (`?replace=1` per sostituire) |
-| GET | `/api/export.xlsx?year=2027` | esporta in Excel |
-| GET | `/api/backup` | copia del database |
-| GET | `/healthz` | stato, senza login |
+| GET | `/api/state?year=2030` | everything: leftovers, balances, movements of the year |
+| POST | `/api/tx` `{"date","cat","amount","note"}` | add an expense (negative = refund) |
+| POST | `/api/deposits` `{"date","person","amount","note"}` | add a deposit |
+| POST | `/api/extras`, `/api/transfers` | one-off, transfer between categories |
+| POST | `/api/categories`, `/api/fixed`, `/api/people`, `/api/accounts` | add to the plan |
+| PUT, DELETE | `/api/<kind>/<id>` | edit, delete |
+| GET | `/api/export.xlsx?year=2030&lang=en` | Excel export |
+| GET | `/api/backup` | copy of the database |
+| GET | `/healthz` | health check, no sign-in |
 
-## Sviluppo locale
+## Development
+
 ```
-cd app && DATA_DIR=./data USERS=prova:prova1 python server.py
+cd app && DATA_DIR=./data python server.py
 python -m unittest discover -s tests
 ```
+
+```
+app/server.py     HTTP server, API, database
+app/ledger.py     all the maths
+app/export.py     Excel export
+app/xlsx.py       minimal .xlsx writer
+app/static/       interface: app.js, setup.js (guided setup), i18n.js (translations)
+tests/            automatic tests
+```
+
+To add a language, copy the Italian block in `app/static/i18n.js` and translate the values.

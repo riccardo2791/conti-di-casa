@@ -4,6 +4,6 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
-# mai i dati veri nel repository
+# never commit real data
 *.xlsx
 *.csv

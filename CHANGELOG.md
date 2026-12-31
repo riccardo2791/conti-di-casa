@@ -1,12 +1,16 @@
-# Diario delle versioni
+# Changelog
+
+## v2.0.0 — 2026-12-31
+- Guided setup on first start: people and income, fixed costs, categories, accounts, access
+- Everything from the setup can be edited later, including people, currency, first month and starting savings
+- Users and passwords managed in the app; the `USERS` variable is now optional
+- Interface in English and Italian, choice of currency
+- Restore a copy, start over, write off a difference
+- One-offs can also be extra income
+- The yearly plan covers twelve months even when the ledger starts mid-year
 
 ## v1.1.0 — 2026-12-31
-- Accesso senza password facoltativo: in CONTI_USERS si scrivono solo i nomi e ogni dispositivo ricorda chi lo usa
-- Protezione più solida dalle richieste di altri siti anche in HTTP
+- Optional access without passwords
 
 ## v1.0.0 — 2026-12-31
-- Prima versione: spese, versamenti, conti, budget e spese fisse con gli stessi calcoli del foglio SALDO COMUNE
-- Importazione del foglio in .xlsx, esportazione in Excel, copia del database
-- Budget, spese fisse e stipendi cambiano da un mese in poi senza toccare i mesi passati
-- Residui riportati da un anno all'altro in automatico e spostabili tra categorie
-- Copia coerente del database ogni giorno in `/data/backup`, ultime 14
+- First version: expenses, deposits, accounts, budgets and fixed costs
