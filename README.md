@@ -59,6 +59,16 @@ The app is then at `https://<server>.<tailnet>.ts.net:8444`. Installing it on th
 
 Forgot the password? Set `USERS` (for example `anna:temporary1`) and restart: it takes over from the passwords kept in the app. You can keep it that way.
 
+## Android app
+
+The `android/` folder holds a small app that opens the page full screen. It asks for the server address once, remembers the sign-in, and when the server cannot be reached because Tailscale is off it offers to turn it on. Budgets and features live on the server, so the app rarely needs updating. It needs Android 10 or later.
+
+The *Build Android app* workflow builds it and tries it on an emulator. To install it, it has to be signed with a key of your own: add the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` and the workflow produces `conti.apk`, or build it yourself:
+
+```
+KEYSTORE=key.p12 KEYSTORE_PASSWORD=... sh android/build.sh
+```
+
 ## Backups
 
 Once a day the app writes a consistent copy to `backup/conti-YYYY-MM-DD.db` in the volume and keeps the last 14: that folder is what your backup tool should pick up. You can also download a copy from *Budget > Data*, and restore it from the same place or from the first page of the setup.
@@ -103,6 +113,7 @@ app/export.py     Excel export
 app/xlsx.py       minimal .xlsx writer
 app/static/       interface: app.js, setup.js (guided setup), i18n.js (translations)
 tests/            automatic tests
+android/          Android app, without Gradle or libraries
 ```
 
 To add a language, copy the Italian block in `app/static/i18n.js` and translate the values.

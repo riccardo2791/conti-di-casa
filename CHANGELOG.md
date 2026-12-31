@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.2.0 — 2026-12-31
+- Android app: opens the page full screen and turns Tailscale on when it is needed
+- Colours that also work on older browsers
+
 ## v2.1.0 — 2026-12-31
 - Expenses, deposits and one-offs can name the account: its balance follows by itself
 - Fixed costs can name the account they are paid from
