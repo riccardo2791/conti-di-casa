@@ -42,17 +42,8 @@ HOSTS = {h.strip().lower() for h in os.environ.get("HOSTS", "").split(",") if h.
 LOCAL = (".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box", ".ts.net")
 LOCK = threading.Lock()
 KEEP_BACKUPS = 14
-# The interface holds no data, so it is served without sign-in: the browser keeps a copy of it to open the app offline.
-CODE_FILES = {
-    "/index.html": "text/html; charset=utf-8",
-    "/style.css": "text/css; charset=utf-8",
-    "/i18n.js": "text/javascript; charset=utf-8",
-    "/setup.js": "text/javascript; charset=utf-8",
-    "/offline.js": "text/javascript; charset=utf-8",
-    "/app.js": "text/javascript; charset=utf-8",
-    "/sw.js": "text/javascript; charset=utf-8",
-}
 PUBLIC_FILES = {
+    "/sw.js": "text/javascript; charset=utf-8",      # switches off the offline copy of version 2.3.0
     "/manifest.webmanifest": "application/manifest+json",
     "/icon.svg": "image/svg+xml",
     "/icon-192.png": "image/png",
@@ -62,6 +53,15 @@ PUBLIC_FILES = {
     "/favicon-32.png": "image/png",
     "/favicon.ico": "image/png",
 }
+APP_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
+}
+VERSION = "2.4.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -96,11 +96,10 @@ CREATE TABLE IF NOT EXISTS fixed_accounts(fixed INTEGER REFERENCES fixed ON DELE
 CREATE TABLE IF NOT EXISTS moves(
   id INTEGER PRIMARY KEY, date TEXT NOT NULL, src INTEGER REFERENCES accounts ON DELETE SET NULL, dst INTEGER REFERENCES accounts ON DELETE SET NULL,
   amount INTEGER NOT NULL, note TEXT DEFAULT '', by_user TEXT DEFAULT '', at REAL);
-CREATE TABLE IF NOT EXISTS received(uid TEXT PRIMARY KEY, id INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS tx_date ON tx(date);
 """
 CORE_TABLES = ("tx", "deposits", "extras", "transfers", "budgets", "categories", "fixed_amounts", "fixed", "terms", "people", "accounts", "settings")
-TABLES = ("received", "moves", "fixed_accounts") + CORE_TABLES
+TABLES = ("moves", "fixed_accounts") + CORE_TABLES
 
 
 class UserError(ValueError):
@@ -143,9 +142,6 @@ def init_db():
                 con.execute(f"ALTER TABLE {table} ADD COLUMN account INTEGER REFERENCES accounts ON DELETE SET NULL")
         for old, new in (("conto", "account"), ("credito", "credit"), ("debito", "debt")):
             con.execute("UPDATE accounts SET kind=? WHERE kind=?", (new, old))
-        # before v2.3
-        if get(con, "start") and not get(con, "ledger"):
-            put(con, "ledger", secrets.token_hex(8))
 
 
 def today():
@@ -380,7 +376,6 @@ def setup(con, b):
     if not cats:
         raise UserError("Add at least one category")
     wipe(con)
-    put(con, "ledger", secrets.token_hex(8))
     put(con, "start", start)
     put(con, "currency", v_currency(b.get("currency")))
     put(con, "goal", v_int(b.get("goal"), 0, 100, "Savings goal in %"))
@@ -445,7 +440,7 @@ def save_settings(con, b):
 def state(con, user, year=None):
     s = compute(con, today(), year)
     mode, names, managed = access(con)
-    s.update({"me": user, "users": list(names), "access": mode, "managed": managed, "ledger": get(con, "ledger")})
+    s.update({"me": user, "users": list(names), "access": mode, "managed": managed, "version": VERSION})
     if s.get("empty"):
         return s
     a, b = f"{s['year']}-01-01", f"{s['year']}-12-31"
@@ -491,26 +486,11 @@ def clean_entry(con, kind, b):
 
 
 def save_entry(con, kind, i, b, user):
-    uid = v_text(b.get("uid"), "uid", False, 64) if i is None else ""
-    if uid:
-        # the same entry can arrive twice, when the answer to the first attempt got lost on the way
-        seen = con.execute("SELECT id FROM received WHERE uid=?", (uid,)).fetchone()
-        if seen:
-            return seen["id"]
-        if b.get("ledger") and b["ledger"] != get(con, "ledger"):
-            raise UserError("It belongs to a budget that has since been replaced")
     f = clean_entry(con, kind, b)
     if i is None:
-        # an entry written offline counts from when it was written, not from when it arrived:
-        # a balance checked in between already includes it
-        written = b.get("written")
-        written = written if isinstance(written, (int, float)) and not isinstance(written, bool) and written > 0 else now()
-        f.update(by_user=user, at=min(written, now()))
+        f.update(by_user=user, at=now())
         q = f"INSERT INTO {kind}({','.join(f)}) VALUES({','.join('?' * len(f))})"
-        new = con.execute(q, tuple(f.values())).lastrowid
-        if uid:
-            con.execute("INSERT INTO received VALUES(?,?)", (uid, new))
-        return new
+        return con.execute(q, tuple(f.values())).lastrowid
     exists(con, kind, i)
     con.execute(f"UPDATE {kind} SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), i))
     return i
@@ -694,11 +674,9 @@ class H(BaseHTTPRequestHandler):
         if path == "/healthz":
             return self.send(200, {"ok": True})
         # icons and manifest without sign-in: Android downloads them without credentials
-        if method == "GET" and path in CODE_FILES:
-            return self.send(200, ctype=CODE_FILES[path], raw=(STATIC / path.lstrip("/")).read_bytes())
         if method == "GET" and path in PUBLIC_FILES:
             f = STATIC / path.lstrip("/")
-            return self.send(200, ctype=PUBLIC_FILES[path], raw=f.read_bytes(), cache=True)
+            return self.send(200, ctype=PUBLIC_FILES[path], raw=f.read_bytes(), cache=path != "/sw.js")
         if mode == "open" and not local_host(self.headers.get("Host", "")):
             return self.fail(403, "Unknown address: add it to the HOSTS variable")
         user = self.user(mode, names)
@@ -762,8 +740,9 @@ class H(BaseHTTPRequestHandler):
         return self.fail(404, "Not found")
 
     def route_get(self, path, q, year, user):
-        if path == "/":
-            return self.send(200, ctype=CODE_FILES["/index.html"], raw=(STATIC / "index.html").read_bytes())
+        if path in APP_FILES:
+            name, ctype = APP_FILES[path]
+            return self.send(200, ctype=ctype, raw=(STATIC / name).read_bytes())
         if path == "/api/state":
             with DB() as con:
                 return self.send(200, state(con, user, year))
@@ -812,5 +791,5 @@ if __name__ == "__main__":
                  "or leave it empty to choose during setup.")
     init_db()
     threading.Thread(target=daily_backup, daemon=True).start()
-    print(f"Conti di casa listening on :{PORT}", flush=True)
+    print(f"Conti di casa {VERSION} listening on :{PORT}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

@@ -11,7 +11,6 @@ A shared household budget that runs on your own server. Set a monthly budget for
 - **Several people**: each contributes a share of their salary, with 13 or 14 salaries a year if needed.
 - **It reconciles**: the app compares the money in your accounts with what you recorded and tells you when something is missing.
 - **Changes over time**: a new budget, rent or salary applies from the month you choose and leaves the past alone. Leftovers carry over from year to year.
-- **Works offline**: the last figures stay on the phone, and what you add without a connection is sent as soon as it is back.
 - **English and Italian**, any currency with cents, light and dark. Installs on the phone like an app.
 - **Tiny**: Python standard library and SQLite, no external dependencies, no tracking, no outside connections.
 
@@ -60,15 +59,9 @@ The app is then at `https://<server>.<tailnet>.ts.net:8444`. Installing it on th
 
 Forgot the password? Set `USERS` (for example `anna:temporary1`) and restart: it takes over from the passwords kept in the app. You can keep it that way.
 
-## Working offline
-
-Over HTTPS the browser keeps a copy of the page and of the last figures. Without a connection you can look at everything and add expenses, deposits, one-offs, transfers and moves: they wait on the device, already counted in the figures shown, and are sent by themselves when the server answers again. Each one carries its own code, so it is never recorded twice. If the server refuses one, for example because its category has been deleted, it stays on the device with the reason.
-
-Changing budgets, accounts and entries already sent needs a connection. The copy on the device can be read without the password by whoever unlocks it: you can turn it off in *Budget > General*. On a plain `http://` address browsers do not allow any of this.
-
 ## Android app
 
-The `android/` folder holds a small app that opens the page full screen. It asks for the server address once, remembers the sign-in, and when the server cannot be reached because Tailscale is off it offers to turn it on or to go on offline. Budgets and features live on the server, so the app rarely needs updating. It needs Android 10 or later.
+The `android/` folder holds a small app that opens the page full screen. It asks for the server address once, remembers the sign-in, and when the server cannot be reached because Tailscale is off it offers to turn it on. Budgets and features live on the server, so the app rarely needs updating. It needs Android 10 or later.
 
 The *Build Android app* workflow builds it and tries it on an emulator. To install it, it has to be signed with a key of your own: add the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` and the workflow produces `conti.apk`, or build it yourself:
 

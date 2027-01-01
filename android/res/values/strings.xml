@@ -21,7 +21,6 @@
     <string name="silent_text">It may be off, or this phone may not be on the right network.</string>
     <string name="other_title">This is not Conti di casa</string>
     <string name="other_text">Something answers at this address, but it is not the app. Check the address and the port.</string>
-    <string name="work_offline">Use offline</string>
     <string name="try_again">Try again</string>
     <string name="change_address">Change address</string>
     <string name="cannot_open">It cannot be opened from here.</string>
