@@ -2,42 +2,35 @@
 
 Minimal server: Python standard library + SQLite.
 Environment variables:
-  USERS     optional. "anna:password1,luca:password2" = sign-in managed here, not in the app
-                      "anna,luca" (names only)        = no password: anyone who reaches the port gets in
-                      empty                           = chosen during setup and editable in the app
-  HOSTS     optional, only without passwords: extra host names the app is opened with ("budget.example.com")
+  HOSTS     optional: other host names the app is opened with before the first account exists ("budget.example.com")
+  SMTP_HOST, SMTP_PORT (587), SMTP_USER, SMTP_PASSWORD, SMTP_FROM   optional: to send the codes for forgotten passwords
   DATA_DIR  database folder (default /data)
   PORT      port (default 8080)
 """
 import base64
 import datetime as dt
-import hashlib
-import hmac
 import ipaddress
 import json
 import os
 import re
-import secrets
 import sqlite3
 import sys
 import threading
 import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+import users
 from export import export_xlsx
 from ledger import account_balances, add_months, compute, days_in, quota, ym
+from users import UserError
 
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 DB_PATH = DATA / "conti.db"
 STATIC = Path(__file__).parent / "static"
 PORT = int(os.environ.get("PORT", "8080"))
-USERS = {}
-for pair in os.environ.get("USERS", "").split(","):
-    if pair.strip():
-        u, sep, p = pair.partition(":")
-        USERS[u.strip()] = p.strip() if sep else None
 HOSTS = {h.strip().lower() for h in os.environ.get("HOSTS", "").split(",") if h.strip()}
 LOCAL = (".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box", ".ts.net")
 LOCK = threading.Lock()
@@ -58,10 +51,11 @@ APP_FILES = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
+    "/login.js": ("login.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -102,14 +96,6 @@ CORE_TABLES = ("tx", "deposits", "extras", "transfers", "budgets", "categories",
 TABLES = ("moves", "fixed_accounts") + CORE_TABLES
 
 
-class UserError(ValueError):
-    """An error to show to the user. The interface translates the text and fills in the parameters."""
-
-    def __init__(self, text, **params):
-        super().__init__(text)
-        self.params = params
-
-
 # ---------------------------------------------------------------- database
 class DB:
     """A connection that commits on success, rolls back on error and is always closed."""
@@ -133,6 +119,7 @@ def init_db():
     with DB() as con:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
+        con.executescript(users.SCHEMA)
         # databases created before v2
         if "password" not in {r["name"] for r in con.execute("PRAGMA table_info(people)")}:
             con.execute("ALTER TABLE people ADD COLUMN password TEXT")
@@ -142,6 +129,14 @@ def init_db():
                 con.execute(f"ALTER TABLE {table} ADD COLUMN account INTEGER REFERENCES accounts ON DELETE SET NULL")
         for old, new in (("conto", "account"), ("credito", "credit"), ("debito", "debt")):
             con.execute("UPDATE accounts SET kind=? WHERE kind=?", (new, old))
+        # before v2.5: one account for each person, with the password they already had
+        if not con.execute("SELECT 1 FROM users").fetchone():
+            locked = get(con, "access") == "password"
+            for p in con.execute("SELECT name,password FROM people ORDER BY pos,id").fetchall():
+                users.add_names(con, [p["name"]])
+                if locked and p["password"]:
+                    con.execute("UPDATE users SET password=?,status='active' WHERE name=?", (p["password"], p["name"]))
+        con.execute("UPDATE people SET password=NULL")
 
 
 def today():
@@ -187,8 +182,20 @@ def daily_backup():
         time.sleep(3600)
 
 
+def copy_to_download(path):
+    """A copy of the budget without anything that lets someone in: no passwords, emails or sessions."""
+    backup(path)
+    con = sqlite3.connect(path)
+    try:
+        con.executescript("DELETE FROM sessions; DELETE FROM codes; UPDATE users SET email=NULL,password=NULL,status='new';")
+        con.commit()
+        con.execute("VACUUM")
+    finally:
+        con.close()
+
+
 def restore(data):
-    """Replaces the whole database with a copy downloaded from the app."""
+    """Replaces the budget with a copy downloaded from the app. The accounts of this server stay as they are."""
     tmp = DATA / f".restore-{threading.get_ident()}.db"
     try:
         tmp.write_bytes(data)
@@ -200,6 +207,8 @@ def restore(data):
             if not ok:
                 raise UserError("This file is not a copy made by this app")
             safety_copy("before-restore")
+            with DB() as con:
+                keep = {t: [tuple(r) for r in con.execute(f"SELECT * FROM {t}")] for t in ("users", "sessions", "codes")} if users.anyone(con) else None
             dst = sqlite3.connect(DB_PATH, timeout=10)
             try:
                 src.backup(dst)
@@ -212,6 +221,12 @@ def restore(data):
     finally:
         tmp.unlink(missing_ok=True)
     init_db()
+    if keep:
+        with DB() as con:
+            con.execute("DELETE FROM users")
+            for t, rows in keep.items():
+                for row in rows:
+                    con.execute(f"INSERT INTO {t} VALUES({','.join('?' * len(row))})", row)
 
 
 # ---------------------------------------------------------------- validation
@@ -302,54 +317,8 @@ def next_pos(con, t):
 
 
 # ---------------------------------------------------------------- access
-VERIFIED = {}
-
-
-def hash_password(p):
-    if not isinstance(p, str) or not 6 <= len(p) <= 200:
-        raise UserError("The password needs at least 6 characters")
-    salt = secrets.token_bytes(16)
-    return salt.hex() + ":" + hashlib.scrypt(p.encode(), salt=salt, n=2**14, r=8, p=1).hex()
-
-
-def check_password(p, stored):
-    key = hashlib.sha256(p.encode()).digest(), stored      # scrypt is slow on purpose: once per password is enough
-    if key not in VERIFIED:
-        salt, h = stored.split(":")
-        ok = hmac.compare_digest(hashlib.scrypt(p.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex(), h)
-        if not ok:
-            return False
-        if len(VERIFIED) > 100:
-            VERIFIED.clear()
-        VERIFIED[key] = True
-    return True
-
-
-def access(con):
-    """(mode, {name: secret}, managed_by_environment); mode is "open" or "password"."""
-    if USERS:
-        return ("open" if all(p is None for p in USERS.values()) else "password"), USERS, True
-    people = {r["name"]: r["password"] for r in con.execute("SELECT name,password FROM people ORDER BY pos,id")}
-    return (get(con, "access", "open")), people, False
-
-
-def set_access(con, b):
-    if USERS:
-        raise UserError("Access is managed by the USERS variable on the server")
-    if b.get("mode") not in ("open", "password"):
-        raise UserError("Invalid request")
-    given = b.get("passwords") or {}
-    for r in con.execute("SELECT id,name,password FROM people").fetchall():
-        new = given.get(str(r["id"]))
-        if new:
-            con.execute("UPDATE people SET password=? WHERE id=?", (hash_password(new), r["id"]))
-        elif b["mode"] == "password" and not r["password"]:
-            raise UserError("Missing password: {name}", name=r["name"])
-    put(con, "access", b["mode"])
-
-
 def local_host(h):
-    """True for a home address. Without passwords this stops outside sites posing as this server (DNS rebinding)."""
+    """True for a home address. While there are no accounts this stops outside sites posing as this server (DNS rebinding)."""
     name = (urlsplit("//" + h).hostname or "").lower()
     try:
         ipaddress.ip_address(name)
@@ -360,12 +329,13 @@ def local_host(h):
 
 # ---------------------------------------------------------------- first setup
 def wipe(con):
+    """Empties the budget. Accounts are not part of it."""
     for t in TABLES:
         con.execute(f"DELETE FROM {t}")
 
 
 def setup(con, b):
-    """Creates the ledger from the guided setup."""
+    """Creates the ledger from the guided setup. Returns the account created for who is doing it, if there was none."""
     start = b.get("start")
     month = ym(today())
     if not is_month(start) or not month <= start <= add_months(month, 1):
@@ -396,12 +366,20 @@ def setup(con, b):
         save_fixed(con, None, {**f, "from": start, "account": payer})
         if start == month and today().day >= min(f["day"], days_in(month)):
             charged += f["amount"]
-    ids = [save_person(con, None, {**p, "from": start}) for p in people]
+    for p in people:
+        save_person(con, None, {**p, "from": start})
     # everything not set aside for a category is savings; what has already been charged this month has already left the accounts
     put(con, "savings", money - openings + charged)
-    if not USERS:
-        mode = b.get("access", "open")
-        set_access(con, {"mode": mode, "passwords": {str(i): p.get("password") for i, p in zip(ids, people)} if mode == "password" else {}})
+    names = [r["name"] for r in con.execute("SELECT name FROM people")]
+    me = None
+    if not users.anyone(con):
+        a = b.get("account")
+        if not isinstance(a, dict):
+            raise UserError("Invalid request")
+        con.execute("DELETE FROM users")
+        me, _ = users.register(con, a.get("name"), a.get("email"), a.get("password"))
+    users.add_names(con, names)
+    return me
 
 
 def move_start(con, start):
@@ -439,8 +417,9 @@ def save_settings(con, b):
 # ---------------------------------------------------------------- state
 def state(con, user, year=None):
     s = compute(con, today(), year)
-    mode, names, managed = access(con)
-    s.update({"me": user, "users": list(names), "access": mode, "managed": managed, "version": VERSION})
+    s.update({"me": user["name"] if user else "", "email": user["email"] or "" if user else "", "mail": users.mail_ready(), "version": VERSION,
+              "users": [{"id": u["id"], "name": u["name"], "status": u["status"], "email": u["email"] if u["status"] == "pending" else None}
+                        for u in con.execute("SELECT * FROM users ORDER BY id")] if user else []})
     if s.get("empty"):
         return s
     a, b = f"{s['year']}-01-01", f"{s['year']}-12-31"
@@ -539,8 +518,8 @@ def save_fixed(con, i, b):
 def save_person(con, i, b):
     month = v_month(con, b.get("from") or ym(today()))
     name = v_text(b.get("name"), n=40)
-    if ":" in name:
-        raise UserError("A name cannot contain a colon")
+    if ":" in name or "@" in name:
+        raise UserError("A name cannot contain : or @")
     if any(r["name"].lower() == name.lower() and r["id"] != i for r in con.execute("SELECT id,name FROM people")):
         raise UserError("There is already someone called {name}", name=name)
     salary, vouchers = v_cents(b.get("salary"), "Net monthly salary"), v_cents(b.get("vouchers", 0), "Deduction")
@@ -552,8 +531,6 @@ def save_person(con, i, b):
     doubles = ",".join(str(x) for x in sorted({v_int(x, 1, 12, "Months with a double salary") for x in doubles}))
     if i is None:
         i = con.execute("INSERT INTO people(name,pos) VALUES(?,?)", (name, next_pos(con, "people"))).lastrowid
-        if not USERS and get(con, "access") == "password":
-            con.execute("UPDATE people SET password=? WHERE id=?", (hash_password(b.get("password") or ""), i))
     else:
         exists(con, "people", i)
         con.execute("UPDATE people SET name=? WHERE id=?", (name, i))
@@ -613,23 +590,35 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print("%s %s" % (self.address_string(), fmt % args), flush=True)
 
-    def user(self, mode, names):
-        """Name of who is asking, "" if unknown without passwords, None if the sign-in is wrong."""
-        if mode == "open":
-            u = unquote(self.headers.get("X-User", ""))
-            return u if u in names else ""
-        h = self.headers.get("Authorization", "")
+    cookie = None
+
+    def user(self, con):
+        """The account making the request, or None."""
+        try:
+            token = SimpleCookie(self.headers.get("Cookie", "")).get("conti")
+        except CookieError:
+            token = None
+        if token:
+            u, renew = users.by_session(con, token.value)
+            if u:
+                if renew:
+                    con.execute("UPDATE sessions SET seen=? WHERE token=?", (time.time(), users.digest(token.value)))
+                    self.set_cookie(token.value)
+                return u
+        h = self.headers.get("Authorization", "")       # for scripts that use the API
         if h.startswith("Basic "):
             try:
-                u, p = base64.b64decode(h[6:]).decode().split(":", 1)
-            except Exception:
+                name, password = base64.b64decode(h[6:]).decode().split(":", 1)
+                u = users.login(con, name, password)
+            except ValueError:
                 return None
-            match = next((n for n in names if n.lower() == u.strip().lower()), None)
-            if match and names[match]:
-                if hmac.compare_digest(names[match].encode(), p.encode()) if USERS else check_password(p, names[match]):
-                    return match
-            time.sleep(1)   # slows down password guessing
+            return u if u["status"] == "active" else None
         return None
+
+    def set_cookie(self, token):
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+        age = users.SESSION_DAYS * 86400 if token else 0
+        self.cookie = f"conti={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}"
 
     def send(self, code, obj=None, ctype="application/json", raw=None, cache=False, filename=None):
         data = raw if raw is not None else json.dumps(obj, ensure_ascii=False).encode()
@@ -642,6 +631,9 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         if ctype.startswith("text/html"):
             self.send_header("Content-Security-Policy", CSP)
+        if self.cookie:
+            self.send_header("Set-Cookie", self.cookie)
+            self.cookie = None
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
@@ -669,31 +661,44 @@ class H(BaseHTTPRequestHandler):
     def route(self, method):
         url = urlsplit(self.path)
         path, q = url.path, {k: v[0] for k, v in parse_qs(url.query).items()}
-        with DB() as con:
-            mode, names, _ = access(con)
         if path == "/healthz":
             return self.send(200, {"ok": True})
         # icons and manifest without sign-in: Android downloads them without credentials
         if method == "GET" and path in PUBLIC_FILES:
             f = STATIC / path.lstrip("/")
             return self.send(200, ctype=PUBLIC_FILES[path], raw=f.read_bytes(), cache=path != "/sw.js")
-        if mode == "open" and not local_host(self.headers.get("Host", "")):
-            return self.fail(403, "Unknown address: add it to the HOSTS variable")
-        user = self.user(mode, names)
-        if user is None:
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="Conti di casa", charset="UTF-8"')
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
+        if method == "GET" and path in APP_FILES:      # the interface holds no data
+            name, ctype = APP_FILES[path]
+            return self.send(200, ctype=ctype, raw=(STATIC / name).read_bytes())
         # another site open in the browser cannot change data using the saved sign-in
         origin = self.headers.get("Origin")
         if method != "GET" and (self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none")
                                 or origin and urlsplit(origin).netloc != self.headers.get("Host")):
             return self.fail(403, "Request from another site")
+        door = method == "POST" and path in ("/api/login", "/api/claim", "/api/register", "/api/forgot", "/api/reset-password")
+        entry = self.body() if door else None            # read before taking the lock: a slow sender must not stop the others
+        with LOCK, DB() as con:
+            claimed, ready = users.anyone(con), get(con, "start") is not None
+            if not claimed and not local_host(self.headers.get("Host", "")):
+                return self.fail(403, "Unknown address: add it to the HOSTS variable")
+            user = self.user(con)
+            if door:
+                return self.door(con, path, entry)
+            first = not claimed and not ready            # an empty server: whoever arrives sets it up
+            if user is None and not (first and path in ("/api/state", "/api/setup", "/api/restore")):
+                return self.send(401, {"error": "Sign in", "params": {}, "mail": users.mail_ready()})
         year = int(q["year"]) if q.get("year", "").isdigit() else None
         if method == "GET":
             return self.route_get(path, q, year, user)
+        if method == "POST" and path == "/api/mail-test":
+            if not users.mail_ready() or not user["email"]:
+                raise UserError("Email is not set up on this server")
+            subject, text = users.TEST.get(self.body().get("lang"), users.TEST["en"])
+            try:
+                users.send_mail(user["email"], subject, text)
+            except Exception as e:
+                raise UserError("The email could not be sent: {why}", why=str(e)[:200])
+            return self.send(200, {"ok": True})
         if method == "POST" and path == "/api/restore":
             data = self.raw_body(100_000_000)
             with LOCK:
@@ -703,11 +708,28 @@ class H(BaseHTTPRequestHandler):
                 restore(data)
             return self.send(200, {"ok": True})
         with LOCK, DB() as con:
-            ready = get(con, "start") is not None
             if method == "POST" and path == "/api/setup":
                 if ready:
                     raise UserError("There is already a ledger: confirm to replace it")
-                setup(con, self.body())
+                me = setup(con, self.body())
+                if me:
+                    self.set_cookie(users.open_session(con, me))
+                return self.done(con)
+            if method == "POST" and path == "/api/logout":
+                if self.body().get("everywhere"):
+                    con.execute("DELETE FROM sessions WHERE user=?", (user["id"],))
+                else:
+                    token = SimpleCookie(self.headers.get("Cookie", "")).get("conti")
+                    con.execute("DELETE FROM sessions WHERE token=?", (users.digest(token.value if token else ""),))
+                self.set_cookie("")
+                return self.done(con)
+            if method == "PUT" and path == "/api/me":
+                if users.change(con, user, self.body()):
+                    self.set_cookie(users.open_session(con, user["id"]))
+                return self.done(con)
+            m = re.fullmatch(r"/api/users/(\d+)", path)
+            if m and method in ("PUT", "DELETE"):
+                (users.approve if method == "PUT" else users.refuse)(con, int(m.group(1)))
                 return self.done(con)
             if not ready:
                 raise UserError("Complete the setup first")
@@ -720,9 +742,6 @@ class H(BaseHTTPRequestHandler):
             if method == "PUT" and path == "/api/settings":
                 save_settings(con, self.body())
                 return self.done(con)
-            if method == "PUT" and path == "/api/access":
-                set_access(con, self.body())
-                return self.done(con)
             m = re.fullmatch(r"/api/(tx|deposits|extras|transfers|moves|categories|fixed|people|accounts)(?:/(\d+))?", path)
             if m:
                 kind, i = m.group(1), int(m.group(2)) if m.group(2) else None
@@ -733,16 +752,38 @@ class H(BaseHTTPRequestHandler):
                     if kind in ("categories", "fixed", "people"):
                         r = {"categories": save_category, "fixed": save_fixed, "people": save_person}[kind](con, i, b)
                     elif kind == "accounts":
-                        r = save_account(con, i, b, user)
+                        r = save_account(con, i, b, user["name"])
                     else:
-                        r = save_entry(con, kind, i, b, user)
+                        r = save_entry(con, kind, i, b, user["name"])
                     return self.done(con, id=r)
         return self.fail(404, "Not found")
 
+    def door(self, con, path, b):
+        """What can be done without being signed in."""
+        def enter(i):
+            self.set_cookie(users.open_session(con, i))
+            return self.done(con)
+
+        if path == "/api/login":
+            u = users.login(con, b.get("who"), b.get("password"))
+            if u["status"] == "active":
+                return enter(u["id"])
+            return self.done(con, **({"first": True, "name": u["name"]} if u["status"] == "new" else {"pending": True}))
+        if path == "/api/claim":
+            u = users.find(con, b.get("name"))
+            if not u or u["status"] != "new":
+                raise UserError("Item not found: reload the page")
+            status = users.complete(con, u["id"], b.get("email"), b.get("password"))
+            return enter(u["id"]) if status == "active" else self.done(con, pending=True)
+        if path == "/api/register":
+            i, status = users.register(con, b.get("name"), b.get("email"), b.get("password"))
+            return enter(i) if status == "active" else self.done(con, pending=True)
+        if path == "/api/forgot":
+            users.forgot(con, b.get("who"), b.get("lang"))
+            return self.done(con)
+        return enter(users.reset(con, b.get("who"), b.get("code"), b.get("password")))
+
     def route_get(self, path, q, year, user):
-        if path in APP_FILES:
-            name, ctype = APP_FILES[path]
-            return self.send(200, ctype=ctype, raw=(STATIC / name).read_bytes())
         if path == "/api/state":
             with DB() as con:
                 return self.send(200, state(con, user, year))
@@ -755,7 +796,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/backup":
             tmp = DATA / f".download-{threading.get_ident()}.db"
             try:
-                backup(tmp)
+                copy_to_download(tmp)
                 data = tmp.read_bytes()
             finally:
                 tmp.unlink(missing_ok=True)
@@ -785,11 +826,14 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    secrets_ = list(USERS.values())
-    if USERS and any(p is not None for p in secrets_) and any(p in (None, "", "changeme") for p in secrets_):
-        sys.exit("USERS: give everyone a real password (anna:secret1,luca:secret2), write names only (anna,luca) for no password, "
-                 "or leave it empty to choose during setup.")
     init_db()
+    if len(sys.argv) == 3 and sys.argv[1] == "reset-code":      # docker exec conti python server.py reset-code NAME
+        with DB() as db:
+            account = users.find(db, sys.argv[2])
+            if not account or account["status"] != "active":
+                sys.exit("No active account with this name or email.")
+            print(f"Code for {account['name']}, valid for 60 minutes: {users.new_code(db, account['id'], 60)}")
+        sys.exit()
     threading.Thread(target=daily_backup, daemon=True).start()
     print(f"Conti di casa {VERSION} listening on :{PORT}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

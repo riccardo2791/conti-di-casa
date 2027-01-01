@@ -42,12 +42,22 @@ Until the setup is complete, anyone who reaches the page can carry it out: do it
 | Variable | Meaning |
 |---|---|
 | `TZ` | Time zone, used to decide what day it is |
-| `USERS` | Optional. Empty: access is chosen in the setup and edited in the app. `anna:secret1,luca:secret2`: sign-in managed here. `anna,luca`: names only, no password |
-| `HOSTS` | Optional, only without passwords: other host names you open the app with, separated by commas |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional. The mail server used to send the codes for forgotten passwords. The port is 587 unless you say otherwise |
+| `HOSTS` | Optional. Other host names, separated by commas, that the app may be opened with before the first account exists |
 
 ## Access and security
 
-Without passwords, anyone on your network can see and change everything, and the app only answers on IP addresses, local names and `*.ts.net`. With passwords, each person signs in with their name.
+Everyone has an account with a name, an email and a password. The setup creates the first one; the other people of the budget choose email and password at their first sign-in, and anyone can ask for an account from the sign-in page. In both cases **someone who is already in has to confirm them**, from *Today* or *Budget*.
+
+Passwords are stored only as a scrypt hash, so nobody can read them or send them by email. A device stays signed in for 90 days after its last use. Downloaded copies contain no passwords, emails or sessions.
+
+**Forgotten password.** With the `SMTP_` variables the app emails a code, valid for 15 minutes, to choose a new one. With Gmail use `smtp.gmail.com`, port `587`, your address and an [app password](https://support.google.com/accounts/answer/185833). *Budget > Access* has a button to send yourself a test. Without email, create the code on the server:
+
+```
+docker exec conti python server.py reset-code anna
+```
+
+Over plain `http://` passwords travel unencrypted on your network: HTTPS is better even at home.
 
 **Do not expose it directly to the internet.** From outside, use a VPN. With Tailscale:
 
@@ -56,8 +66,6 @@ sudo tailscale serve --bg --https=8444 http://localhost:8087
 ```
 
 The app is then at `https://<server>.<tailnet>.ts.net:8444`. Installing it on the phone needs HTTPS, so do it from this address.
-
-Forgot the password? Set `USERS` (for example `anna:temporary1`) and restart: it takes over from the passwords kept in the app. You can keep it that way.
 
 ## Android app
 
@@ -85,7 +93,7 @@ Each movement can name the account it goes through, and fixed costs the account 
 
 ## API
 
-Amounts are in cents, dates are `YYYY-MM-DD`. With passwords use Basic authentication; without, an optional `X-User: Anna` header says who is writing.
+Amounts are in cents, dates are `YYYY-MM-DD`. Use Basic authentication with the name and password of an active account.
 
 | Method | Path | Use |
 |---|---|---|
@@ -111,7 +119,8 @@ app/server.py     HTTP server, API, database
 app/ledger.py     all the maths
 app/export.py     Excel export
 app/xlsx.py       minimal .xlsx writer
-app/static/       interface: app.js, setup.js (guided setup), i18n.js (translations)
+app/users.py      accounts, sessions, forgotten passwords
+app/static/       interface: app.js, login.js, setup.js (guided setup), i18n.js (translations)
 tests/            automatic tests
 android/          Android app, without Gradle or libraries
 ```

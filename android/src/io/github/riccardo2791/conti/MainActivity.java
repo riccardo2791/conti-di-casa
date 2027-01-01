@@ -1,7 +1,6 @@
 package io.github.riccardo2791.conti;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -13,11 +12,10 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
-import android.util.Base64;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.webkit.HttpAuthHandler;
+import android.webkit.CookieManager;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -81,6 +79,12 @@ public class MainActivity extends Activity {
         super.onResume();
         if (server() == null) askAddress();
         else if (address.getVisibility() != View.VISIBLE) check(0);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        CookieManager.getInstance().flush();      // stays signed in even if the app is closed right away
     }
 
     @Override
@@ -267,11 +271,6 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
                 if (r.isForMainFrame()) { loaded = null; explain(Answer.NONE, false); }
             }
-
-            @Override
-            public void onReceivedHttpAuthRequest(WebView v, HttpAuthHandler h, String host, String realm) {
-                signIn(h, host, realm);
-            }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -292,26 +291,8 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void signIn(HttpAuthHandler h, String host, String realm) {
-        String expected = Uri.parse(loaded == null ? "" : loaded).getHost();
-        if (expected == null || !expected.equalsIgnoreCase(host)) { h.cancel(); return; }
-        String[] saved = h.useHttpAuthUsernamePassword() ? web.getHttpAuthUsernamePassword(host, realm) : null;
-        if (saved != null && saved.length == 2) { h.proceed(saved[0], saved[1]); return; }
-        View form = getLayoutInflater().inflate(R.layout.sign_in, null);
-        EditText name = form.findViewById(R.id.name), password = form.findViewById(R.id.password);
-        new AlertDialog.Builder(this).setTitle(R.string.sign_in).setView(form).setCancelable(false)
-                .setPositiveButton(R.string.sign_in, (d, w) -> {
-                    String n = name.getText().toString().trim(), p = password.getText().toString();
-                    web.setHttpAuthUsernamePassword(host, realm, n, p);
-                    prefs.edit().putString("realm", realm).apply();
-                    h.proceed(n, p);
-                })
-                .setNegativeButton(R.string.cancel, (d, w) -> { h.cancel(); loaded = null; askAddress(); })
-                .show();
-    }
-
     private void download(String url, String name, String type) {
-        String[] saved = web.getHttpAuthUsernamePassword(Uri.parse(url).getHost(), prefs.getString("realm", ""));
+        String session = CookieManager.getInstance().getCookie(url);
         worker.execute(() -> {
             Uri file = null;
             String done;
@@ -319,8 +300,7 @@ public class MainActivity extends Activity {
                 HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(30000);
-                if (saved != null && saved.length == 2)
-                    c.setRequestProperty("Authorization", "Basic " + Base64.encodeToString((saved[0] + ":" + saved[1]).getBytes("UTF-8"), Base64.NO_WRAP));
+                if (session != null) c.setRequestProperty("Cookie", session);
                 if (c.getResponseCode() != 200) throw new java.io.IOException("HTTP " + c.getResponseCode());
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.Downloads.DISPLAY_NAME, name);

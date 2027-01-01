@@ -23,9 +23,6 @@
     <string name="try_again">Riprova</string>
     <string name="change_address">Cambia indirizzo</string>
     <string name="cannot_open">Da qui non si può aprire.</string>
-    <string name="sign_in">Accedi</string>
-    <string name="name">Nome</string>
-    <string name="password">Password</string>
     <string name="downloaded">Salvato in Download: %1$s</string>
     <string name="not_downloaded">Il download non è riuscito. Riprova.</string>
 </resources>

@@ -119,3 +119,16 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 .dock .live b.neg{color:var(--red)}
 .dock .go{display:flex;gap:10px}
 .dock .go .main{flex:1;min-height:50px}
+/* sign-in page */
+.door{max-width:400px;margin:clamp(8px,7vh,72px) auto 0;text-align:center}
+.door .brand{font-size:26px;font-weight:750;letter-spacing:-.01em;margin:10px 0 20px}
+.door form{text-align:left;padding:20px 18px;display:grid;gap:14px;border-left:3px solid var(--margin)}
+.door h2{margin:0;font-size:20px}
+.door form p{margin:-6px 0 0}
+.door .note{margin:0}
+.door .main{min-height:52px}
+.door .err:empty{display:none}
+.door .links{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 20px;margin-top:12px}
+.link{background:none;padding:0 4px;text-decoration:underline;text-underline-offset:3px;font-weight:500}
+.cmd{display:block;background:var(--soft);border-radius:6px;padding:10px 12px;font-size:14px;overflow-wrap:anywhere;user-select:all}
+.row.ask{grid-template-columns:minmax(0,1fr)}

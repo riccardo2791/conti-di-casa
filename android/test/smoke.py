@@ -23,8 +23,8 @@ def adb(*a):
         return ""
 
 
-def server(users=""):
-    p = subprocess.Popen([sys.executable, "server.py"], cwd=os.path.join(ROOT, "app"), env={**os.environ, "DATA_DIR": DATA, "USERS": users, "PORT": "8087"},
+def server():
+    p = subprocess.Popen([sys.executable, "server.py"], cwd=os.path.join(ROOT, "app"), env={**os.environ, "DATA_DIR": DATA, "PORT": "8087"},
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     atexit.register(p.kill)      # a server left running would keep the workflow waiting
     for _ in range(50):
@@ -80,7 +80,7 @@ def step(s):
 web = server()
 month = time.strftime("%Y-%m")
 urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8087/api/setup", method="POST", data=json.dumps({
-    "start": month, "currency": "EUR", "goal": 20, "bonus": 0, "access": "open",
+    "start": month, "currency": "EUR", "goal": 20, "bonus": 0, "account": {"name": "Anna", "email": "anna@example.com", "password": "secret-anna"},
     "people": [{"name": "Anna", "salary": 200000}], "fixed": [], "accounts": [{"name": "Bank", "kind": "account", "balance": 100000}],
     "categories": [{"name": "Groceries", "budget": 40000, "core": True}, {"name": "Holidays", "budget": 10000, "fund": True}]}).encode()))
 
@@ -98,9 +98,20 @@ for _ in range(5):           # the first start is slow: write again if the keybo
         break
     adb("shell", "input", "keyevent", "MOVE_END", *["DEL"] * 20)
 tap("Connect")
+wait("Forgot your password?", 90)
+shot("2-sign-in")
+for field, text in (("Name or email", "anna"), ("Password", "secret-anna")):
+    x = screen()
+    boxes = re.findall(r'class="android.widget.EditText"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
+    a, b, c, d = map(int, boxes[0 if field == "Name or email" else 1])
+    adb("shell", "input", "tap", str((a + c) // 2), str((b + d) // 2))
+    time.sleep(2)
+    adb("shell", "input", "text", text)
+    time.sleep(1)
+adb("shell", "input", "keyevent", "ENTER")
 wait("Groceries", 90)
-shot("2-page")
-step("address and page")
+shot("3-page")
+step("address, sign-in and page")
 
 tap("Budget")
 wait("Total per month")
@@ -132,30 +143,15 @@ wait("It did not turn on by itself", 60)
 shot("4-open-tailscale")
 step("fallback when Tailscale does not react")
 
-web = server("anna:secret1")
-adb("shell", "am", "force-stop", APP)
-start()
-wait("Sign in")
-shot("5-sign-in")
-tap("Name")
-adb("shell", "input", "text", "anna")
-adb("shell", "input", "keyevent", "TAB")
-adb("shell", "input", "text", "secret1")
-adb("shell", "input", "keyevent", "BACK")      # hides the keyboard
-time.sleep(1)
-x = screen()
-b = re.findall(r'text="Sign in"[^>]*class="android.widget.Button"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x)
-a = list(map(int, b[-1]))
-adb("shell", "input", "tap", str((a[0] + a[2]) // 2), str((a[1] + a[3]) // 2))
-wait("Groceries", 60)
+web = server()
 adb("shell", "am", "force-stop", APP)
 start()
 wait("Groceries", 60)
-step("sign-in, remembered at the next start")
+step("still signed in at the next start")
 
 tap("Budget")
 wait("Total per month")
-for _ in range(20):          # the page lists what is off screen too: scroll until it is really visible
+for _ in range(40):          # the page lists what is off screen too: scroll until it is really visible
     m = re.search(r'(?:text|content-desc)="Download a copy"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen())
     if m and 400 < int(m[2]) and int(m[4]) < 1800 and int(m[4]) - int(m[2]) > 40:
         break

@@ -9,9 +9,13 @@ services:
       - "8087:8080"            # http://SERVER-IP:8087
     environment:
       TZ: Europe/Rome
-      # Optional: leave empty to choose during the guided setup (see README)
-      USERS: ${CONTI_USERS:-}
       HOSTS: ${CONTI_HOSTS:-}
+      # Optional: to send the codes for forgotten passwords (see README)
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     volumes:
       - conti_data:/data       # database and daily copies: include it in your backups
     read_only: true

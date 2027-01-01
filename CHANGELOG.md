@@ -2,7 +2,17 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.4.0 — 2027-01-01
+## v2.5.0 — 2027-01-01
+- Everyone signs in with their own account, on a page of the app: name or email and password
+- People already in the budget choose email and password at their first sign-in
+- New accounts can be requested from the sign-in page; someone already in confirms them
+- Forgotten password: a code by email (needs the `SMTP_` variables) or created on the server
+- Signing out, also from all devices at once; ten wrong attempts block a name for 15 minutes
+- Downloaded copies no longer contain passwords, and restoring one leaves the accounts alone
+- The `USERS` variable is no longer used
+- Android app 1.3.0: downloads work with the new sign-in
+
+## v2.4.0 — 2027-01-01 (`2.4.0`)
 - Working offline is on hold: the app goes back to how it was in 2.2.0. The work is kept in the `offline` branch
 - The version in use is shown in *Budget > Data*
 - Android app 1.2.0: same as 1.0.0, without "Use offline"

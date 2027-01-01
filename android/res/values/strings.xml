@@ -24,9 +24,6 @@
     <string name="try_again">Try again</string>
     <string name="change_address">Change address</string>
     <string name="cannot_open">It cannot be opened from here.</string>
-    <string name="sign_in">Sign in</string>
-    <string name="name">Name</string>
-    <string name="password">Password</string>
     <string name="downloaded">Saved in Downloads: %1$s</string>
     <string name="not_downloaded">The download did not work. Try again.</string>
 </resources>
