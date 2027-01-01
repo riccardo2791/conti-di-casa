@@ -67,7 +67,7 @@ const live=()=>S.cats.filter(c=>!c.archived);
 const curYear=()=>+S.month.slice(0,4);
 
 /* ---------------------------------------------------------------- views */
-const NAV=()=>({today:t('Today'),movements:t('Movements'),trends:t('Trends'),accounts:t('Accounts'),budget:t('Budget')});
+const NAV=()=>({today:t('Today'),movements:t('Movements'),trends:t('Trends'),accounts:t('Wealth'),budget:t('Budget')});
 const ADD=()=>({tx:t('Add expense'),deposits:t('Add deposit'),extras:t('Add one-off'),transfers:t('Move leftover'),moves:t('Move money')});
 function render(){
   $('nav').hidden=!!S.empty;$('add').hidden=!!S.empty||view==='budget'||view==='admin';

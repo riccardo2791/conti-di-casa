@@ -141,6 +141,7 @@ const I18N={it:{
 "Everyday spending, as of today":"Spese di tutti i giorni, ad oggi",
 "Everyday spending: it is part of the large figure in Today":"Spesa di tutti i giorni: entra nel numero grande di Oggi",
 "Everyone who puts money into the shared budget. On your own? Leave just one person.":"Chi mette soldi nel bilancio comune. Se sei da solo lascia una persona.",
+"Everything":"Tutto",
 "Expense deleted":"Spesa eliminata",
 "Expenses":"Spese",
 "Export to Excel":"Esporta in Excel",

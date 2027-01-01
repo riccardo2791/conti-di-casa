@@ -10,7 +10,7 @@ const Wealth=(()=>{
   const pct=()=>W.share+'%',rate=v=>new Intl.NumberFormat(LOCALE(),{maximumFractionDigits:3}).format(v);
   const me={on:false,tabs,view:page,shown,chart,click,form,forget(){W=null;me.on=false;scope='shared'}};
 
-  function tabs(){return `<div class="tabs"><button data-w="off" aria-pressed="${!me.on}">${t('Accounts')}</button><button data-w="on" aria-pressed="${me.on}">${t('Wealth')}</button></div>`}
+  function tabs(){return `<div class="tabs"><button data-w="off" aria-pressed="${!me.on}">${t('Accounts')}</button><button data-w="on" aria-pressed="${me.on}">${t('Everything')}</button></div>`}
   /* asked again every time the page is refreshed; what is already there stays on screen meanwhile */
   async function shown(){
     if(!me.on||wait){chart();return}
