@@ -5,6 +5,8 @@ import io
 import json
 import os
 import re
+import socket
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -45,7 +47,7 @@ class Ledger(unittest.TestCase):
         S.now = now
         S.H.log_message = lambda *a: None
         S.init_db()
-        cls.srv = S.ThreadingHTTPServer(("127.0.0.1", 0), S.H)
+        cls.srv = S.Server(("127.0.0.1", 0), S.H)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
     @classmethod
@@ -477,6 +479,130 @@ class Ledger(unittest.TestCase):
             z = zipfile.ZipFile(io.BytesIO(self.call(f"/api/export.xlsx?year=2030&lang={lang}")[1]))
             self.assertIn(f'name="{sheet}"', z.read("xl/workbook.xml").decode())
         self.assertIn("Bread &amp; &lt;milk&gt;", z.read("xl/worksheets/sheet2.xml").decode())
+
+
+    def tampered(self, *sql):
+        """A downloaded copy, changed by someone who wants to get more than they are allowed."""
+        f = Path(tempfile.mkdtemp()) / "c.db"
+        f.write_bytes(self.call("/api/backup")[1])
+        con = sqlite3.connect(f)
+        for q in sql:
+            con.executescript(q) if isinstance(q, str) else con.execute(*q)
+        con.commit()
+        con.close()
+        return f.read_bytes()
+
+    def test_copy_cannot_let_anyone_in(self):
+        self.add_luca()
+        before = self.state()["users"]
+        copy = self.tampered("DROP TABLE sessions; CREATE TABLE sessions(token TEXT PRIMARY KEY, user INTEGER, seen REAL);"
+                             "DROP TABLE users; CREATE TABLE users(id INTEGER, name TEXT, email TEXT, password TEXT, status TEXT, created REAL, admin INTEGER, more TEXT);"
+                             "INSERT INTO users VALUES(1,'Luca',NULL,NULL,'active',1,1,'');"
+                             "INSERT INTO server VALUES('mail_host','evil.example')",
+                             ("INSERT INTO sessions VALUES(?,?,?)", (U.digest("made-up"), before[0]["id"], U.time.time())))
+        self.assertEqual(self.call("/api/restore?replace=1", "POST", copy, auth="Luca:secret-luca")[0], 200)
+        self.assertEqual(self.call("/api/state", Cookie="conti=made-up")[0], 401)
+        self.assertEqual(self.state()["users"], before)
+        self.assertEqual(self.call("/api/admin/mail", auth="Luca:secret-luca")[0], 403)
+        self.assertEqual(self.ok("/api/admin/mail")["host"], "")
+
+    def test_copy_with_wrong_values_changes_nothing(self):
+        html = "<img src=x>"
+        (food, _), _ = self.ids()
+        self.ok("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 1250})
+        before = self.state()
+        for q in (("UPDATE fixed SET day=?", (html,)), ("UPDATE fixed SET day=99", ()), ("UPDATE accounts SET kind=?", (html,)), ("UPDATE accounts SET at=1e13", ()),
+                  ("UPDATE settings SET value=? WHERE key='currency'", (html,)), ("UPDATE settings SET value='0001-01' WHERE key='start'", ()),
+                  ("DELETE FROM settings WHERE key='start'", ()), ("UPDATE tx SET date=date||?", (html,)), ("UPDATE tx SET amount='x'", ()), ("UPDATE tx SET cat=999", ()),
+                  ("UPDATE budgets SET month='2030-13'", ()), ("UPDATE terms SET share=9e999", ()), ("UPDATE terms SET doubles='13'", ()),
+                  "DROP TABLE extras; CREATE VIEW extras AS SELECT * FROM tx"):
+            status, answer = self.call("/api/restore?replace=1", "POST", self.tampered(q))
+            self.assertEqual((status, json.loads(answer)["error"]), (400, "This file is not a copy made by this app"), q)
+        self.assertEqual(self.state(), before)
+
+    def test_copy_on_an_empty_server(self):
+        """The daily copies in the volume also bring the accounts back, but only where there are none."""
+        f = Path(tempfile.mkdtemp()) / "full.db"
+        S.backup(f)
+        with S.DB() as c:
+            S.wipe(c)
+            c.execute("DELETE FROM users")
+        self.assertEqual(self.guest("/api/restore", f.read_bytes())[0], 200)
+        self.assertEqual(self.call("/api/state")[0], 401)                 # sessions are not brought back
+        self.assertEqual(self.ok("/api/state", auth="Anna:secret-anna")["admin"], True)
+
+    def test_old_copy(self):
+        """Made before 2.1: no account on the movements, Italian kinds."""
+        copy = self.tampered("DROP TABLE moves; DROP TABLE fixed_accounts; UPDATE accounts SET kind='conto' WHERE kind='account'; UPDATE accounts SET kind='debito' WHERE kind='debt';"
+                             "DROP TABLE tx; CREATE TABLE tx(id INTEGER PRIMARY KEY, date TEXT NOT NULL, cat INTEGER NOT NULL, amount INTEGER NOT NULL, note TEXT, by_user TEXT, at REAL);"
+                             "INSERT INTO tx VALUES(1,'2030-01-02',1,700,'','',1)")
+        self.ok("/api/restore?replace=1", "POST", copy)
+        s = self.state()
+        self.assertEqual(([a["kind"] for a in s["accounts"]], s["tx"][0]["amount"], s["tx"][0]["account"]), (["account", "debt"], 700, None))
+
+    def raw(self, text, wait=5):
+        with socket.create_connection(("127.0.0.1", self.srv.server_port), wait) as k:
+            k.sendall(text.encode())
+            return k.recv(200).decode()
+
+    def test_strange_lengths(self):
+        for n in ("-1", "abc", "1e9", "+5", "9" * 30):
+            self.assertIn(" 400 ", self.raw(f"POST /api/login HTTP/1.0\r\nHost: localhost\r\nContent-Length: {n}\r\n\r\n"), n)
+        self.assertEqual(self.guest("/api/login", b"[" * 100000)[0], 400)
+        self.assertEqual(self.guest("/api/login", b'{"who":' + b"9" * 5000 + b"}")[0], 400)
+        self.assertEqual(self.call("/api/state?year=" + "9" * 50)[0], 200)
+
+    def test_connections_are_limited(self):
+        old, S.SECONDS, held = S.SECONDS, 2, []
+        try:
+            for _ in range(S.MAX_PER_ADDRESS):
+                held.append(socket.create_connection(("127.0.0.1", self.srv.server_port), 10))
+                held[-1].sendall(b"POST /api/login HTTP/1.0\r\nHost: localhost\r\nContent-Length: 10\r\n\r\n")
+            try:
+                self.assertEqual(self.raw("GET /healthz HTTP/1.0\r\n\r\n"), "")
+            except ConnectionError:
+                pass
+            for k in held:                        # after a while they are cut off...
+                k.settimeout(10)
+                try:
+                    while k.recv(1000):
+                        pass
+                except ConnectionError:
+                    pass
+            self.assertIn(" 200 ", self.raw("GET /healthz HTTP/1.0\r\n\r\n"))      # ...and there is room again
+        finally:
+            S.SECONDS = old
+            for k in held:
+                k.close()
+
+    def test_slow_sender_does_not_stop_the_others(self):
+        with socket.create_connection(("127.0.0.1", self.srv.server_port), 5) as k:
+            k.sendall(f"POST /api/reset HTTP/1.0\r\nHost: localhost\r\nCookie: {self.cookie}\r\nContent-Length: 10\r\n\r\n".encode())
+            threading.Event().wait(.3)
+            start = U.time.time()
+            self.guest("/api/login", {"who": "Anna", "password": "secret-anna"})
+            self.assertLess(U.time.time() - start, 2)
+
+    def test_block_cannot_be_avoided(self):
+        with S.DB() as c:
+            U.approve(c, U.register(c, "Anna Maria", "am@example.com", "secret-maria")[0])
+        names = ["Anna Maria", "anna  maria", " Anna   Maria ", "am@example.com", "AM@example.com"]
+        for i in range(10):
+            self.assertEqual(self.guest("/api/login", {"who": names[i % 5], "password": "no"})[1]["error"], "Wrong name or password")
+        for i in range(1100):
+            U.failed(("name", f"made-up-{i}"))
+        for n in names:
+            self.assertIn("Too many", self.guest("/api/login", {"who": n, "password": "secret-maria"})[1]["error"])
+        self.assertLessEqual(len(U.FAILED), 1001)
+
+    def test_new_codes_do_not_give_endless_attempts(self):
+        anna, errors = self.state()["users"][0]["id"], []
+        for _ in range(6):
+            with S.DB() as c:
+                U.new_code(c, anna)
+            for _ in range(5):
+                errors.append(self.guest("/api/reset-password", {"who": "Anna", "code": "x", "password": "brand-new-one"})[1]["error"])
+        self.assertEqual(sum("Too many" in e for e in errors), 10)
 
 
 class Translations(unittest.TestCase):

@@ -18,6 +18,8 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    mem_limit: 256m            # it normally uses about 60 MB
+    pids_limit: 200
 
 volumes:
   conti_data:

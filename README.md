@@ -61,7 +61,11 @@ Without email, create the code on the server:
 docker exec conti python server.py reset-code anna
 ```
 
-Over plain `http://` passwords travel unencrypted on your network: HTTPS is better even at home.
+**Without HTTPS.** The app works over plain `http://`, but passwords and the sign-in then travel unencrypted on your network. If you use Tailscale, open the app at the server's Tailscale address (`http://100.x.y.z:8087`) even at home: the connection is then encrypted by Tailscale. Browsers also send the sign-in cookie to other services on the same address, even on other ports: a host name of its own avoids that.
+
+**Limits.** Ten wrong passwords block an account for 15 minutes, requests are cut off after 30 seconds, and there can be 120 connections at a time, 60 from the same address. Restoring a copy checks every value and never touches the accounts.
+
+**Updates.** The image is rebuilt every Monday with the latest fixes of Python and Alpine, and checked for known vulnerabilities: pull it again from time to time.
 
 **Do not expose it directly to the internet.** From outside, use a VPN. With Tailscale:
 
@@ -122,6 +126,7 @@ python -m unittest discover -s tests
 app/server.py     HTTP server, API, database
 app/ledger.py     all the maths
 app/export.py     Excel export
+app/copies.py     reading a downloaded copy
 app/xlsx.py       minimal .xlsx writer
 app/users.py      accounts, sessions, forgotten passwords
 app/static/       interface: app.js, login.js, setup.js (guided setup), i18n.js (translations)

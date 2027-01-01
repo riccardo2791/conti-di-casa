@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import sqlite3
 import sys
 import threading
@@ -22,6 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import copies
 import users
 from export import export_xlsx
 from ledger import account_balances, add_months, compute, days_in, quota, ym
@@ -35,6 +37,10 @@ HOSTS = {h.strip().lower() for h in os.environ.get("HOSTS", "").split(",") if h.
 LOCAL = (".local", ".lan", ".home", ".internal", ".home.arpa", ".fritz.box", ".ts.net")
 LOCK = threading.Lock()
 KEEP_BACKUPS = 14
+KEEP_SAFETY = 10
+MAX_COPY = 20_000_000        # bytes of a copy to restore
+MAX_CONNECTIONS, MAX_PER_ADDRESS = 120, 60
+SECONDS = 30                 # a request that takes longer is cut off
 PUBLIC_FILES = {
     "/sw.js": "text/javascript; charset=utf-8",      # switches off the offline copy of version 2.3.0
     "/manifest.webmanifest": "application/manifest+json",
@@ -55,7 +61,7 @@ APP_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.6.0"
+VERSION = "2.6.1"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -165,6 +171,8 @@ def safety_copy(reason):
     folder = DATA / "backup"
     folder.mkdir(exist_ok=True)
     backup(folder / f"{reason}-{time.strftime('%Y%m%d-%H%M%S')}.db")
+    for old in sorted(folder.glob(f"{reason}-*.db"))[:-KEEP_SAFETY]:
+        old.unlink()
 
 
 def daily_backup():
@@ -203,40 +211,30 @@ def restore(data):
     tmp = DATA / f".restore-{threading.get_ident()}.db"
     try:
         tmp.write_bytes(data)
-        src = sqlite3.connect(tmp)
-        try:
-            kinds = {r[0]: r[1] for r in src.execute("SELECT name,type FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
-            ok = src.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and set(CORE_TABLES) <= set(kinds) \
-                and not {"trigger", "view"} & set(kinds.values()) and src.execute("SELECT 1 FROM settings WHERE key='start'").fetchone()
-            if not ok:
-                raise UserError("This file is not a copy made by this app")
-            safety_copy("before-restore")
-            with DB() as con:
-                keep = {t: [tuple(r) for r in con.execute(f"SELECT * FROM {t}")] for t in ("users", "sessions", "codes", "server")} if users.anyone(con) else None
-            dst = sqlite3.connect(DB_PATH, timeout=10)
-            try:
-                src.backup(dst)
-            finally:
-                dst.close()
-        except sqlite3.DatabaseError:
-            raise UserError("This file is not a copy made by this app")
-        finally:
-            src.close()
+        found = copies.read(tmp)
+        safety_copy("before-restore")
+        with DB() as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("PRAGMA defer_foreign_keys=ON")
+            fresh = not users.anyone(con)
+            wipe(con)
+            if fresh:
+                con.execute("DELETE FROM users")
+            copies.write(con, found, fresh)
+            if get(con, "start") is None:
+                raise copies.Bad()
+            json.dumps(state(con, None))             # a copy that cannot be shown is not accepted
+            con.commit()                             # here, so that a broken reference is caught too
+    except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, ArithmeticError, StopIteration):
+        raise UserError("This file is not a copy made by this app")
     finally:
         tmp.unlink(missing_ok=True)
     init_db()
-    if keep:
-        with DB() as con:
-            con.execute("DELETE FROM users")
-            con.execute("DELETE FROM server")
-            for t, rows in keep.items():
-                for row in rows:
-                    con.execute(f"INSERT INTO {t} VALUES({','.join('?' * len(row))})", row)
 
 
 # ---------------------------------------------------------------- validation
 def v_text(v, what="Name", required=True, n=80):
-    s = " ".join(str(v or "").split())[:n]
+    s = "".join(c for c in " ".join(str(v or "").split()) if c.isprintable())[:n]
     if required and not s:
         raise UserError("Missing: {what}", what=what)
     return s
@@ -593,7 +591,8 @@ class H(BaseHTTPRequestHandler):
     timeout = 60
 
     def log_message(self, fmt, *args):
-        print("%s %s" % (self.address_string(), fmt % args), flush=True)
+        line = "%s %s" % (self.address_string(), fmt % args)
+        print("".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in line), flush=True)
 
     cookie = None
 
@@ -648,16 +647,22 @@ class H(BaseHTTPRequestHandler):
         self.send(code, {"error": text, "params": params})
 
     def raw_body(self, limit):
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > limit:
-            self.close_connection = True
+        n = (self.headers.get("Content-Length") or "0").strip()
+        if not re.fullmatch(r"[0-9]{1,12}", n):          # a negative number would read without end
+            raise UserError("Invalid request")
+        if int(n) > limit:
             raise UserError("The file is too large")
-        return self.rfile.read(n)
+        data = self.rfile.read(int(n))
+        if len(data) < int(n):
+            raise UserError("Invalid request")
+        return data
 
     def body(self):
         try:
             b = json.loads(self.raw_body(200_000) or b"{}")
-        except json.JSONDecodeError:
+        except UserError:
+            raise
+        except (ValueError, RecursionError):
             b = None
         if not isinstance(b, dict):
             raise UserError("Invalid request")
@@ -692,7 +697,7 @@ class H(BaseHTTPRequestHandler):
             first = not claimed and not ready            # an empty server: whoever arrives sets it up
             if user is None and not (first and path in ("/api/state", "/api/setup", "/api/restore")):
                 return self.send(401, {"error": "Sign in", "params": {}, "mail": users.mail_ready(con)})
-        year = int(q["year"]) if q.get("year", "").isdigit() else None
+        year = int(q["year"]) if re.fullmatch(r"[0-9]{4}", q.get("year", "")) else None
         if method == "GET":
             return self.route_get(path, q, year, user)
         if path.startswith("/api/admin/"):
@@ -700,23 +705,25 @@ class H(BaseHTTPRequestHandler):
                 return self.fail(403, "Only an administrator can do this")
             return self.administration(method, path, user)
         if method == "POST" and path == "/api/restore":
-            data = self.raw_body(100_000_000)
+            self.server.allow(self.connection, 300)          # a slow phone may need a while
+            data = self.raw_body(MAX_COPY)
             with LOCK:
                 with DB() as con:
                     if get(con, "start") and q.get("replace") != "1":
                         raise UserError("There is already a ledger: confirm to replace it")
                 restore(data)
             return self.send(200, {"ok": True})
+        b = self.body()                                  # before the lock, as above
         with LOCK, DB() as con:
             if method == "POST" and path == "/api/setup":
                 if ready:
                     raise UserError("There is already a ledger: confirm to replace it")
-                me = setup(con, self.body())
+                me = setup(con, b)
                 if me:
                     self.set_cookie(users.open_session(con, me))
                 return self.done(con)
             if method == "POST" and path == "/api/logout":
-                if self.body().get("everywhere"):
+                if b.get("everywhere"):
                     con.execute("DELETE FROM sessions WHERE user=?", (user["id"],))
                 else:
                     token = SimpleCookie(self.headers.get("Cookie", "")).get("conti")
@@ -724,7 +731,7 @@ class H(BaseHTTPRequestHandler):
                 self.set_cookie("")
                 return self.done(con)
             if method == "PUT" and path == "/api/me":
-                if users.change(con, user, self.body()):
+                if users.change(con, user, b):
                     self.set_cookie(users.open_session(con, user["id"]))
                 return self.done(con)
             m = re.fullmatch(r"/api/users/(\d+)", path)
@@ -734,13 +741,13 @@ class H(BaseHTTPRequestHandler):
             if not ready:
                 raise UserError("Complete the setup first")
             if method == "POST" and path == "/api/reset":
-                if self.body().get("confirm") is not True:
+                if b.get("confirm") is not True:
                     raise UserError("Invalid request")
                 safety_copy("before-reset")
                 wipe(con)
                 return self.done(con)
             if method == "PUT" and path == "/api/settings":
-                save_settings(con, self.body())
+                save_settings(con, b)
                 return self.done(con)
             m = re.fullmatch(r"/api/(tx|deposits|extras|transfers|moves|categories|fixed|people|accounts)(?:/(\d+))?", path)
             if m:
@@ -748,7 +755,6 @@ class H(BaseHTTPRequestHandler):
                 if method == "DELETE" and i:
                     return self.done(con, result=delete(con, kind, i))
                 if (method, i is None) in (("POST", True), ("PUT", False)):
-                    b = self.body()
                     if kind in ("categories", "fixed", "people"):
                         r = {"categories": save_category, "fixed": save_fixed, "people": save_person}[kind](con, i, b)
                     elif kind == "accounts":
@@ -784,7 +790,7 @@ class H(BaseHTTPRequestHandler):
         return enter(users.reset(con, b.get("who"), b.get("code"), b.get("password")))
 
     def administration(self, method, path, user):
-        b = self.body() if method in ("POST", "PUT") else {}
+        b = self.body()
         if (method, path) == ("POST", "/api/admin/mail-test"):       # sending takes time: not while holding the lock
             with DB() as con:
                 ready, smtp = users.mail_ready(con), users.mail_settings(con)
@@ -792,6 +798,7 @@ class H(BaseHTTPRequestHandler):
                 raise UserError("Email is not set up on this server")
             if not user["email"]:
                 raise UserError("Add your email")
+            self.server.allow(self.connection, 120)
             try:
                 users.send_mail(smtp, user["email"], *users.TEST.get(b.get("lang"), users.TEST["en"]))
             except Exception as e:
@@ -855,6 +862,47 @@ class H(BaseHTTPRequestHandler):
     def do_DELETE(self): self.handle_method("DELETE")
 
 
+class Server(ThreadingHTTPServer):
+    """Limits how many connections there are and how long they last, so that nobody can use up the server."""
+    request_queue_size = 64
+
+    def __init__(self, *args):
+        self.open, self.guard = {}, threading.Lock()       # connection: (address, when it is cut off)
+        super().__init__(*args)
+
+    def verify_request(self, request, client_address):
+        with self.guard:
+            same = sum(a == client_address[0] for a, _ in self.open.values())
+            if len(self.open) >= MAX_CONNECTIONS or same >= MAX_PER_ADDRESS:
+                return False
+            self.open[request] = client_address[0], time.monotonic() + SECONDS
+        return True
+
+    def allow(self, request, seconds):
+        with self.guard:
+            if request in self.open:
+                self.open[request] = self.open[request][0], time.monotonic() + seconds
+
+    def shutdown_request(self, request):
+        with self.guard:
+            self.open.pop(request, None)
+        super().shutdown_request(request)
+
+    def service_actions(self):
+        """Called twice a second."""
+        with self.guard:
+            for request in [r for r, (_, end) in self.open.items() if end < time.monotonic()]:
+                try:
+                    request.shutdown(socket.SHUT_RDWR)      # its thread wakes up and closes it
+                except OSError:
+                    pass
+
+    def handle_error(self, request, client_address):
+        e = sys.exc_info()[1]
+        if not isinstance(e, OSError):                      # someone who hangs up is not an error
+            print("CONNECTION ERROR", repr(e), flush=True)
+
+
 if __name__ == "__main__":
     init_db()
     if len(sys.argv) == 3 and sys.argv[1] == "reset-code":      # docker exec conti python server.py reset-code NAME
@@ -874,4 +922,4 @@ if __name__ == "__main__":
         sys.exit()
     threading.Thread(target=daily_backup, daemon=True).start()
     print(f"Conti di casa {VERSION} listening on :{PORT}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    Server(("0.0.0.0", PORT), H).serve_forever()

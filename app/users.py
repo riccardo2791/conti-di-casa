@@ -60,24 +60,24 @@ def matches(p, stored):
 
 
 def slow_down(key, limit=10, minutes=15):
-    """Too many wrong attempts on the same name: wait."""
+    """Too many recent attempts for the same key: wait."""
     with LOCK:
         recent = [x for x in FAILED.get(key, []) if x > time.time() - minutes * 60]
-        FAILED[key] = recent
-        if len(FAILED) > 1000:
-            FAILED.clear()
         if len(recent) >= limit:
             raise UserError("Too many attempts: try again in {n} minutes", n=minutes)
 
 
 def failed(key):
     with LOCK:
-        FAILED.setdefault(key, []).append(time.time())
+        FAILED[key] = FAILED.get(key, [])[-30:] + [time.time()]
+        names = [k for k in FAILED if k[0] == "name"]       # made-up names must never push out the real accounts
+        for k in names[:-1000]:
+            del FAILED[k]
 
 
 # ---------------------------------------------------------------- accounts
 def v_name(v):
-    s = " ".join(str(v or "").split())[:40]
+    s = "".join(c for c in " ".join(str(v or "").split()) if c.isprintable())[:40]
     if not s:
         raise UserError("Missing: {what}", what="Name")
     if ":" in s or "@" in s:
@@ -111,9 +111,9 @@ def add_names(con, names):
 
 def login(con, who, password):
     """The account if name and password are right. Raises otherwise."""
-    key = str(who or "").strip().lower()
-    slow_down(key)
     u = find(con, who)
+    key = ("user", u["id"]) if u else ("name", " ".join(str(who or "").split()).lower()[:200])
+    slow_down(key)
     if u and u["status"] == "new":
         return u
     if not matches(password, u["password"] if u else None):
@@ -173,7 +173,7 @@ def refuse(con, i):
 
 def change(con, u, b):
     """Own email and password: the current password is always needed."""
-    key = u["name"].lower()
+    key = ("user", u["id"])
     slow_down(key)
     if not matches(b.get("current"), u["password"]):
         failed(key)
@@ -300,6 +300,11 @@ def forgot(con, who, lang):
     last = con.execute("SELECT sent FROM codes WHERE user=?", (u["id"],)).fetchone()
     if last and last["sent"] > time.time() - 60:
         return
+    try:
+        slow_down(("mail", u["id"]), 5, 60)
+    except UserError:
+        return
+    failed(("mail", u["id"]))
     code = new_code(con, u["id"])
     subject, text = MAIL.get(lang, MAIL["en"])
     smtp = mail_settings(con)
@@ -315,15 +320,19 @@ def forgot(con, who, lang):
 def reset(con, who, code, password):
     u = find(con, who)
     c = con.execute("SELECT * FROM codes WHERE user=?", (u["id"],)).fetchone() if u else None
+    if u:
+        slow_down(("code", u["id"]), 20, 60)         # across codes: asking for a new one does not give new attempts for ever
     if not c or c["expires"] < time.time() or c["tries"] >= 5:
         raise UserError("The code is wrong or has expired")
     if not hmac.compare_digest(c["hash"], digest(f"{u['id']}:{re.sub(r'[^0-9]', '', str(code))}")):
         con.execute("UPDATE codes SET tries=tries+1 WHERE user=?", (u["id"],))
+        failed(("code", u["id"]))
         con.commit()                     # the attempt counts even though the request fails
         raise UserError("The code is wrong or has expired")
     con.execute("UPDATE users SET password=? WHERE id=?", (hash_password(password), u["id"]))
     con.execute("DELETE FROM codes WHERE user=?", (u["id"],))
     con.execute("DELETE FROM sessions WHERE user=?", (u["id"],))
     with LOCK:
-        FAILED.clear()
+        for k in ("user", "code", "mail"):
+            FAILED.pop((k, u["id"]), None)
     return u["id"]

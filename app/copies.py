@@ -1,0 +1,139 @@
+"""Reading a copy of the ledger given by a user.
+
+The file is never put in place of the database: values are checked one by one and written into the tables of this server.
+Whatever else it holds (sessions, accounts, triggers, other tables) is ignored.
+"""
+import datetime as dt
+import math
+import re
+import sqlite3
+
+from users import UserError
+
+MONTH = re.compile(r"(19[7-9]\d|20\d\d|21\d\d)-(0[1-9]|1[0-2])", re.ASCII)
+KINDS = {"account": "account", "credit": "credit", "debt": "debt", "conto": "account", "credito": "credit", "debito": "debt"}
+HASH = re.compile(r"[0-9a-f]{32}:[0-9a-f]{128}")
+LIMIT = 10**13
+# parents first, so that every row finds what it refers to
+ORDER = ("settings", "categories", "fixed", "people", "accounts", "budgets", "fixed_amounts", "fixed_accounts", "terms",
+         "tx", "deposits", "extras", "transfers", "moves")
+NEEDED = set(ORDER) - {"fixed_accounts", "moves"}        # those two did not exist before v2.1
+RANGES = {("fixed", "day"): (1, 31), ("terms", "months"): (1, 20), ("terms", "share"): (0, 100), ("terms", "step"): (0, 100000)}
+
+
+class Bad(ValueError):
+    pass
+
+
+def need(ok):
+    if not ok:
+        raise Bad()
+
+
+def text(v, n=500):
+    need(isinstance(v, str) and len(v) <= n)
+    return "".join(c for c in v if c.isprintable())
+
+
+def month(v):
+    need(isinstance(v, str) and MONTH.fullmatch(v))
+    return v
+
+
+def date(v):
+    need(isinstance(v, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", v, re.ASCII) and MONTH.fullmatch(v[:7]))
+    return dt.date.fromisoformat(v).isoformat()
+
+
+def value(table, column, kind, v):
+    """A value that is what its column says, or an error."""
+    if v is None:
+        return None
+    if column == "month":
+        return month(v)
+    if column == "date":
+        return date(v)
+    if (table, column) == ("accounts", "kind"):
+        need(isinstance(v, str) and v in KINDS)
+        return KINDS[v]
+    if (table, column) == ("people", "password"):
+        need(isinstance(v, str) and HASH.fullmatch(v))
+        return v
+    if (table, column) == ("terms", "doubles"):
+        need(isinstance(v, str) and re.fullmatch(r"(([1-9]|1[0-2])(,([1-9]|1[0-2]))*)?", v, re.ASCII))
+        return v
+    if kind == "TEXT":
+        return text(v)
+    need(not isinstance(v, bool) and isinstance(v, int if kind == "INTEGER" else (int, float)) and math.isfinite(v) and abs(v) <= LIMIT)
+    low, high = RANGES.get((table, column), (-LIMIT, LIMIT))
+    need(low <= v <= high and (column != "id" or v > 0))
+    return v
+
+
+def setting(key, v):
+    """The settings this app knows. Anything else is left out."""
+    v = text(v, 40)
+    if key == "start":
+        need(month(v) <= f"{dt.date.today().year + 10}-12")
+    elif key == "currency":
+        need(re.fullmatch(r"[A-Z]{3}", v))
+    elif key == "goal":
+        need(re.fullmatch(r"\d{1,3}(\.\d+)?", v, re.ASCII) and float(v) <= 100)
+    elif key in ("bonus", "savings"):
+        need(re.fullmatch(r"-?\d{1,13}", v, re.ASCII))
+    elif key == "access":                                  # before v2.5
+        need(v in ("password", "open"))
+    else:
+        return None
+    return v
+
+
+def columns(con, table):
+    return {r[1]: r[2].upper() for r in con.execute(f"PRAGMA table_info({table})")}
+
+
+def read(path):
+    """{table: (columns, rows)} with the checked content of a copy."""
+    src = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        src.execute("PRAGMA trusted_schema=OFF")
+        made = {r[0]: str(r[1]).upper() for r in src.execute("SELECT name,sql FROM sqlite_master WHERE type='table'")}
+        need(NEEDED <= set(made) and not any("VIRTUAL" in made[t].split("(")[0] for t in ORDER if t in made))
+        need(src.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
+        found = {}
+        for t in ORDER + ("users",):
+            if t in made:
+                names = list(columns(src, t))
+                found[t] = names, src.execute(f"SELECT * FROM {t}").fetchall()
+        return found
+    finally:
+        src.close()
+
+
+def write(con, found, accounts):
+    """Fills the empty tables of this server. The accounts are taken only by a server that has none."""
+    for t in ORDER:
+        names, rows = found.get(t, ([], []))
+        mine = columns(con, t)
+        use = [(i, n) for i, n in enumerate(names) if n in mine]
+        for row in rows:
+            if t == "settings":
+                r = dict(zip(names, row))
+                v = setting(text(r.get("key"), 40), r.get("value"))
+                if v is not None:
+                    con.execute("INSERT INTO settings VALUES(?,?)", (r["key"], v))
+                continue
+            con.execute(f"INSERT INTO {t}({','.join(n for _, n in use)}) VALUES({','.join('?' * len(use))})",
+                        [value(t, n, mine[n], row[i]) for i, n in use])
+    if accounts and "users" in found:
+        names, rows = found["users"]
+        for row in rows:
+            r = dict(zip(names, row))
+            status = r.get("status")
+            need(status in ("new", "pending", "active"))
+            email, password = r.get("email"), r.get("password")
+            need(email is None or text(email, 200) == email)
+            need(password is None or isinstance(password, str) and HASH.fullmatch(password))
+            need(status == "new" or email and password or status == "active" and password)
+            con.execute("INSERT INTO users(name,email,password,status,created,admin) VALUES(?,?,?,?,?,?)",
+                        (text(r.get("name"), 40), email, password, status, value("users", "created", "REAL", r.get("created")), int(r.get("admin") == 1)))

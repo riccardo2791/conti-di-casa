@@ -2,7 +2,18 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.6.0 — 2027-01-01
+## v2.6.1 — 2027-01-01
+Security fixes: updating is recommended.
+- Restoring a copy reads its values one by one: a file changed on purpose can no longer let anyone in as somebody else, nor break the ledger
+- Requests with an impossible length are refused instead of filling up the memory
+- The block after ten wrong passwords can no longer be avoided with made-up names or extra spaces; a limit on wrong codes too
+- Limits to connections, to how long a request lasts and to the size of a copy (20 MB); a slow sender no longer stops the others
+- Control characters no longer reach the log
+- `docker-compose.yml`: limits to memory and processes
+- The image is rebuilt every Monday and checked for known vulnerabilities
+- The last 10 safety copies of each kind are kept
+
+## v2.6.0 — 2027-01-01 (`2.6.0`)
 - Administration page, only for administrators: email settings, with a test, and who is an administrator
 - The first account to be completed is the administrator; on existing servers, the first one in the list
 - The `SMTP_` variables still work, but are no longer needed

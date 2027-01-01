@@ -1,7 +1,8 @@
 # Minimal image: Python standard library + SQLite, no external dependencies
 FROM python:3.13-alpine
 
-RUN apk add --no-cache tzdata \
+RUN apk upgrade --no-cache \
+ && apk add --no-cache tzdata \
  && adduser -D -u 1000 app \
  && mkdir /data && chown app:app /data
 
