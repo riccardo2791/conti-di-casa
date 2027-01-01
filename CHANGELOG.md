@@ -2,7 +2,16 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.7.1 — 2027-01-01
+## v2.8.0 — 2027-01-01
+- Investment accounts show what is inside: cash, securities, average purchase price, gains, coupons and dividends
+- Securities can be looked up by ISIN, name or symbol, with their prices; everything can also be written by hand
+- Automatic purchases: every month, on a day and at a time, at the market price of that moment
+- An investment among the fixed costs can reach the cash of an investment account by itself
+- Moves between accounts can repeat by themselves
+- New pictures: what the wealth is made of, its history by group, how much of the house is paid for, the mortgage year by year
+- The server now connects to Yahoo Finance when securities are used; the administrator can switch it off
+
+## v2.7.1 — 2027-01-01 (`2.7.1`)
 - The *Accounts* section is now called *Wealth*, with *Accounts* and *Everything* inside
 
 ## v2.7.0 — 2027-01-01 (`2.7.0`)

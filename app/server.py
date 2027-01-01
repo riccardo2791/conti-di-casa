@@ -11,6 +11,7 @@ import base64
 import datetime as dt
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -24,6 +25,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import copies
+import market
+import portfolio
 import users
 import wealth
 from export import export_xlsx
@@ -63,7 +66,7 @@ APP_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.7.1"
+VERSION = "2.8.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -101,7 +104,7 @@ CREATE TABLE IF NOT EXISTS moves(
 CREATE INDEX IF NOT EXISTS tx_date ON tx(date);
 """
 CORE_TABLES = ("tx", "deposits", "extras", "transfers", "budgets", "categories", "fixed_amounts", "fixed", "terms", "people", "accounts", "settings")
-TABLES = ("moves", "fixed_accounts") + CORE_TABLES
+TABLES = ("recurring", "fixed_targets", "moves", "fixed_accounts") + CORE_TABLES
 
 
 # ---------------------------------------------------------------- database
@@ -129,6 +132,11 @@ def init_db():
         con.executescript(SCHEMA)
         con.executescript(users.SCHEMA)
         con.executescript(wealth.SCHEMA)
+        con.executescript(portfolio.SCHEMA)
+        # before v2.8
+        for table, column in (("wealth_values", "at REAL"), ("wealth_months", "other INTEGER NOT NULL DEFAULT 0")):
+            if column.split()[0] not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         # databases created before v2
         if "password" not in {r["name"] for r in con.execute("PRAGMA table_info(people)")}:
             con.execute("ALTER TABLE people ADD COLUMN password TEXT")
@@ -199,6 +207,80 @@ def daily_backup():
         time.sleep(3600)
 
 
+def clock():
+    return dt.datetime.now()
+
+
+def online(con):
+    """Prices from the internet can be switched off by the administrator."""
+    return not con.execute("SELECT 1 FROM server WHERE key='market_off'").fetchone()
+
+
+WAIT = {}        # what has just failed is not tried again for an hour
+
+
+def automatic():
+    """What is due: repeated transfers, investments that reach their account, purchases at the price of the moment."""
+    with LOCK, DB() as con:
+        if get(con, "start") is None:
+            return
+        portfolio.run_transfers(con, today(), now())
+        plans, currency, web = portfolio.due(con, clock()), get(con, "currency"), online(con)
+    for p in plans:
+        key = (p["id"], p["next"])
+        if WAIT.get(key, 0) > time.time():
+            continue
+        quote, failed = None, not (p["symbol"] and web)
+        if not failed:
+            try:
+                quote = market.price_at(p["symbol"], portfolio.moment(p), currency)
+                failed = quote is None and clock() - portfolio.moment(p) > dt.timedelta(days=5)      # until then the exchange may be closed
+            except UserError:
+                failed = True
+        with LOCK, DB() as con:
+            if quote:
+                if not portfolio.buy(con, p, quote, now(), today()):
+                    WAIT[key] = time.time() + 3600
+            elif failed:
+                con.execute("UPDATE plans SET problem='price' WHERE id=? AND next=?", (p["id"], p["next"]))
+                WAIT[key] = time.time() + 3600
+
+
+def refresh_prices(securities):
+    """securities = [(holding, symbol)]. Returns how many could not be updated."""
+    with DB() as con:
+        currency = get(con, "currency")
+    found, missing = {}, 0
+    for symbol in sorted({s for _, s in securities}):
+        try:
+            found[symbol] = market.latest(symbol, currency)
+        except UserError:
+            found[symbol] = None
+    with LOCK, DB() as con:
+        for h, symbol in securities:
+            if not found[symbol]:
+                missing += 1
+            elif con.execute("SELECT 1 FROM holdings WHERE id=?", (h,)).fetchone():
+                portfolio.set_price(con, h, found[symbol][0].isoformat(), found[symbol][1])
+    return missing
+
+
+def scheduler():
+    """Every five minutes what is due, every six hours the prices."""
+    prices = 0
+    while True:
+        try:
+            automatic()
+            if time.time() - prices > 6 * 3600:
+                with DB() as con:
+                    todo = portfolio.held(con, everyone=True) if online(con) else []
+                refresh_prices(todo)
+                prices = time.time()
+        except Exception as e:
+            print("SCHEDULER ERROR", repr(e), flush=True)
+        time.sleep(300)
+
+
 def copy_to_download(path, me):
     """A copy without anything that lets someone in (passwords, emails, sessions, server settings) and without what the
     other accounts keep for themselves."""
@@ -229,12 +311,13 @@ def restore(data, me=None):
             if fresh:
                 con.execute("DELETE FROM users")
             copies.write(con, found, fresh)
+            copies.write_recurring(con, found)
             copies.write_wealth(con, found, None if fresh else me, today())
             if get(con, "start") is None:
                 raise copies.Bad()
             json.dumps([state(con, None), wealth.report(con, me["id"] if me else None, today())])             # a copy that cannot be shown is not accepted
             con.commit()                             # here, so that a broken reference is caught too
-    except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, ArithmeticError, StopIteration):
+    except (sqlite3.Error, ValueError, TypeError, AttributeError, KeyError, IndexError, ArithmeticError, StopIteration):
         raise UserError("This file is not a copy made by this app")
     finally:
         tmp.unlink(missing_ok=True)
@@ -341,7 +424,8 @@ def local_host(h):
 
 # ---------------------------------------------------------------- first setup
 def wipe(con):
-    """Empties the budget. Accounts are not part of it."""
+    """Empties the budget. Accounts are not part of it, and the wealth keeps its movements."""
+    con.execute("UPDATE ops SET extra=NULL")
     for t in TABLES:
         con.execute(f"DELETE FROM {t}")
 
@@ -437,6 +521,12 @@ def state(con, user, year=None):
     a, b = f"{s['year']}-01-01", f"{s['year']}-12-31"
     for t in ("tx", "deposits", "extras", "transfers", "moves"):
         s[t] = [dict(r) for r in con.execute(f"SELECT * FROM {t} WHERE date BETWEEN ? AND ? ORDER BY date DESC,id DESC", (a, b))]
+    s["recurring"] = [dict(r) for r in con.execute("SELECT * FROM recurring ORDER BY next,id")]
+    s["targets"] = [dict(r) for r in con.execute("SELECT id,name FROM wealth WHERE owner IS NULL AND kind='investment' ORDER BY pos,id")]
+    goes = {r["fixed"]: r["item"] for r in con.execute("SELECT fixed,item FROM fixed_targets")}
+    for f in s["fixed"]:
+        f["target"] = goes.get(f["id"])
+    s["online"] = online(con)
     s["notes"] = [dict(r) for r in con.execute("SELECT note,cat,COUNT(*) n FROM tx WHERE note<>'' GROUP BY lower(note),cat ORDER BY n DESC LIMIT 300")]
     return s
 
@@ -484,6 +574,33 @@ def save_entry(con, kind, i, b, user):
         return con.execute(q, tuple(f.values())).lastrowid
     exists(con, kind, i)
     con.execute(f"UPDATE {kind} SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), i))
+    if kind == "extras":         # the other half of a payment into an investment account
+        o = con.execute("SELECT id,kind FROM ops WHERE extra=?", (i,)).fetchone()
+        if o and (f["amount"] > 0) != (o["kind"] == "deposit"):
+            raise UserError("This one-off is a payment to or from an investment account: change it there")
+        if o:
+            con.execute("UPDATE ops SET date=?,amount=? WHERE id=?", (f["date"], abs(f["amount"]), o["id"]))
+    return i
+
+
+def save_recurring(con, i, b, user):
+    """A transfer between accounts that repeats: the first time on its date, then every so many months."""
+    src, dst = exists(con, "accounts", b.get("src")), exists(con, "accounts", b.get("dst"))
+    if src == dst:
+        raise UserError("Choose two different accounts")
+    amount, note = v_cents(b.get("amount"), zero=False), v_text(b.get("note"), "Note", False, 120)
+    every = v_int(b.get("every"), 1, 12, "Repeats every")
+    date = clean_day(b.get("date"), ahead=366)
+    if date < max(get(con, "start") + "-01", (today() if i else today() - dt.timedelta(days=31)).isoformat()):
+        raise UserError("The next date cannot be in the past")
+    vals = (src, dst, amount, note, int(date[8:]), every, date)
+    if i is None:
+        i = con.execute("INSERT INTO recurring(src,dst,amount,note,day,every,next,by_user) VALUES(?,?,?,?,?,?,?,?)", (*vals, user)).lastrowid
+    else:
+        old = con.execute("SELECT * FROM recurring WHERE id=?", (exists(con, "recurring", i),)).fetchone()
+        vals = (*vals[:4], old["day"] if old["next"] == date else vals[4], *vals[5:])       # the 31st stays the 31st after February
+        con.execute("UPDATE recurring SET src=?,dst=?,amount=?,note=?,day=?,every=?,next=? WHERE id=?", (*vals, i))
+    portfolio.run_transfers(con, today(), now())
     return i
 
 
@@ -513,6 +630,8 @@ def save_fixed(con, i, b):
         i = con.execute("INSERT INTO fixed(name,day,invest,pos) VALUES(?,?,?,?)", (*vals, next_pos(con, "fixed"))).lastrowid
         con.execute("INSERT INTO fixed_amounts VALUES(?,?,?)", (i, month, amount))
         con.execute("INSERT INTO fixed_accounts VALUES(?,?,?)", (i, month, v_account(con, b.get("account"))))
+        if vals[2] and b.get("target") is not None:
+            portfolio.set_target(con, i, b["target"], today())
         return i
     exists(con, "fixed", i)
     if "account" in b:
@@ -521,10 +640,24 @@ def save_fixed(con, i, b):
         if (old["account"] if old else None) != account:
             set_from(con, "fixed_accounts", "fixed", i, month, account)
     con.execute("UPDATE fixed SET name=?,day=?,invest=? WHERE id=?", (*vals, i))
+    if "target" in b or not vals[2]:
+        portfolio.set_target(con, i, b.get("target") if vals[2] else None, today())
     now = con.execute("SELECT amount FROM fixed_amounts WHERE fixed=? AND month<=? ORDER BY month DESC LIMIT 1", (i, month)).fetchone()
     if not now or now["amount"] != amount:
         (set_only if b.get("only") else set_from)(con, "fixed_amounts", "fixed", i, month, amount)
     return i
+
+
+def clean_day(v, ahead=0, far=False):
+    try:
+        d = dt.date.fromisoformat(str(v or ""))
+    except ValueError:
+        raise UserError("Invalid date")
+    if not 1970 <= d.year <= 2199:
+        raise UserError("Invalid date")
+    if d > today() + dt.timedelta(days=ahead) and not far:
+        raise UserError("The date is in the future" if not ahead else "The date is too far ahead")
+    return d.isoformat()
 
 
 def save_person(con, i, b):
@@ -569,17 +702,6 @@ def save_account(con, i, b, user):
 
 
 def clean_wealth(b):
-    def day(v, future=False):
-        try:
-            d = dt.date.fromisoformat(str(v or ""))
-        except ValueError:
-            raise UserError("Invalid date")
-        if not 1970 <= d.year <= 2199:
-            raise UserError("Invalid date")
-        if d > today() and not future:
-            raise UserError("The date is in the future")
-        return d.isoformat()
-
     kind = b.get("kind")
     if kind not in wealth.KINDS or not isinstance(b.get("shared", False), bool):
         raise UserError("Invalid request")
@@ -590,8 +712,91 @@ def clean_wealth(b):
         rate = payment = 0
     fields = {"name": v_text(b.get("name")), "kind": kind, "shared": b.get("shared", False), "emergency": int(bool(b.get("emergency")) and kind in ("account", "deposit", "investment")),
               "day": v_int(b.get("day"), 1, 31, "Day it is charged") if payment else None,
-              "until": day(b["until"], True) if kind == "deposit" and b.get("until") else None, "note": v_text(b.get("note"), "Note", False, 120)}
-    return fields, {"date": day(b.get("date")), "amount": v_cents(b.get("amount"), "Value"), "rate": rate, "payment": payment}
+              "until": clean_day(b["until"], far=True) if kind == "deposit" and b.get("until") else None, "note": v_text(b.get("note"), "Note", False, 120)}
+    return fields, {"date": clean_day(b.get("date")), "amount": v_cents(b.get("amount"), "Value"), "rate": rate, "payment": payment}
+
+
+def v_real(v, what, top=10**9):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v <= top:
+        raise UserError("{what}: it must be greater than zero", what=what)
+    return round(float(v), 6)
+
+
+def change_portfolio(con, method, item, what, i, b, user):
+    """Everything inside an investment account. wealth.find() stops whoever may not touch it."""
+    w = wealth.find(con, user["id"], item)
+    if w["kind"] != "investment":
+        raise UserError("Invalid request")
+    if method == "DELETE" and i:
+        if what == "ops":
+            return portfolio.delete_op(con, item, i)
+        portfolio.child(con, what, item, i)
+        con.execute(f"DELETE FROM {what} WHERE id=?", (i,))
+        return None
+    if what == "holdings":
+        kind, symbol, isin = b.get("class"), str(b.get("symbol") or "").strip().upper(), str(b.get("isin") or "").strip().upper()
+        if kind not in portfolio.CLASSES or symbol and not market.SYMBOL.fullmatch(symbol):
+            raise UserError("Invalid request")
+        if isin and not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", isin):
+            raise UserError("The ISIN code has two letters and ten characters, for example IE00B4L5Y983")
+        coupon = b.get("coupon") or None
+        vals = [v_text(b.get("name")), isin, symbol, kind, int(bool(b.get("per100"))), clean_day(b["maturity"], far=True) if b.get("maturity") else None,
+                v_real(coupon, "Coupon in %", 100) if coupon else None]
+        if i is None:
+            i = con.execute("INSERT INTO holdings(name,isin,symbol,class,per100,maturity,coupon,item) VALUES(?,?,?,?,?,?,?,?)", (*vals, item)).lastrowid
+        else:
+            old = portfolio.child(con, "holdings", item, i)
+            if old["per100"] != vals[4] and con.execute("SELECT 1 FROM ops WHERE holding=? AND kind IN ('buy','sell','opening')", (i,)).fetchone():
+                raise UserError("How it is quoted cannot change once there are movements: delete the security and add it again")
+            con.execute("UPDATE holdings SET name=?,isin=?,symbol=?,class=?,per100=?,maturity=?,coupon=? WHERE id=?", (*vals, i))
+        if b.get("price"):
+            portfolio.set_price(con, i, today().isoformat(), v_real(b["price"], "Price"))
+        return i
+    if what == "ops":
+        kind = b.get("kind")
+        if kind not in portfolio.KINDS:
+            raise UserError("Invalid request")
+        trade = kind in portfolio.TRADES
+        f = {"kind": kind, "date": clean_day(b.get("date")), "holding": b.get("holding") if trade or kind == "income" else None, "note": v_text(b.get("note"), "Note", False, 120),
+             "units": v_real(b.get("units"), "Units") if trade else None, "price": v_real(b.get("price"), "Price") if trade else None,
+             "amount": 0 if trade else v_cents(b.get("amount"), zero=False), "fee": v_cents(b.get("fee") or 0, "Costs") if trade or kind == "income" else 0,
+             "tax": v_cents(b.get("tax") or 0, "Taxes") if kind in ("sell", "income") else 0}
+        if trade and f["holding"] is None:
+            raise UserError("Choose a security")
+        old = portfolio.child(con, "ops", item, i) if i else None
+        if old and old["extra"] and kind != old["kind"]:
+            raise UserError("Invalid request")
+        new = portfolio.save_op(con, item, i, f, now())
+        box = b.get("account")
+        if kind in ("deposit", "withdraw") and (box is not None or old and old["extra"]):        # the money comes from, or goes to, the budget
+            if w["owner"] is not None:
+                raise UserError("Only shared investment accounts can be paid from the budget")
+            x = {"date": v_date(con, f["date"]), "amount": f["amount"] * (1 if kind == "deposit" else -1)}
+            if old and old["extra"]:
+                con.execute("UPDATE extras SET date=?,amount=? WHERE id=?", (x["date"], x["amount"], old["extra"]))
+            elif not old:
+                e = con.execute("INSERT INTO extras(date,amount,note,by_user,at,account) VALUES(?,?,?,?,?,?)",
+                                (x["date"], x["amount"], w["name"], user["name"], now(), v_account(con, box))).lastrowid
+                con.execute("UPDATE ops SET extra=? WHERE id=?", (e, new))
+        if b.get("plan") and not i:                          # a planned purchase written by hand
+            portfolio.move_on(con, portfolio.child(con, "plans", item, b["plan"]))
+        return new
+    if i and b.get("skip") is True:
+        return portfolio.move_on(con, portfolio.child(con, "plans", item, i))
+    hour = str(b.get("time") or "")
+    if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", hour):
+        raise UserError("Invalid time")
+    day = v_int(b.get("day"), 1, 31, "Day of the purchase")
+    vals = (portfolio.holding(con, item, b.get("holding"))["id"], v_cents(b.get("amount"), zero=False), day, hour, v_cents(b.get("fee") or 0, "Costs"), int(bool(b.get("whole"))))
+    nxt = portfolio.first_month(day, today())
+    if nxt == ym(today()) and portfolio.on_day(nxt, day) == today() and hour <= clock().strftime("%H:%M"):
+        nxt = add_months(nxt, 1)
+    if i is None:
+        return con.execute("INSERT INTO plans(holding,amount,day,time,fee,whole,next,item) VALUES(?,?,?,?,?,?,?,?)", (*vals, nxt, item)).lastrowid
+    old = portfolio.child(con, "plans", item, i)
+    con.execute("UPDATE plans SET holding=?,amount=?,day=?,time=?,fee=?,whole=?,next=?,problem=NULL WHERE id=?",
+                (*vals, old["next"] if (old["day"], old["time"]) == (day, hour) else nxt, i))
+    return i
 
 
 def delete(con, kind, i):
@@ -748,6 +953,11 @@ class H(BaseHTTPRequestHandler):
                         raise UserError("There is already a ledger: confirm to replace it")
                 restore(data, user)
             return self.send(200, {"ok": True})
+        if (method, path) == ("POST", "/api/prices"):
+            self.server.allow(self.connection, 200)
+            with DB() as con:
+                todo = portfolio.held(con, user["id"]) if online(con) else []
+            return self.send(200, {"ok": True, "missing": refresh_prices(todo), "asked": len(todo)})
         b = self.body()                                  # before the lock, as above
         with LOCK, DB() as con:
             if method == "POST" and path == "/api/setup":
@@ -781,6 +991,9 @@ class H(BaseHTTPRequestHandler):
                 safety_copy("before-reset")
                 wipe(con)
                 return self.done(con)
+            m = re.fullmatch(r"/api/wealth/([0-9]{1,12})/(ops|holdings|plans)(?:/([0-9]{1,12}))?", path)
+            if m and (method, m.group(3) is None) in (("POST", True), ("PUT", False), ("DELETE", False)):
+                return self.done(con, id=change_portfolio(con, method, int(m.group(1)), m.group(2), m.group(3) and int(m.group(3)), b, user))
             m = re.fullmatch(r"/api/wealth(?:/([0-9]{1,12})(?:/([0-9]{4}-[0-9]{2}-[0-9]{2}))?)?", path)
             if m:
                 i, day = m.group(1) and int(m.group(1)), m.group(2)
@@ -788,10 +1001,17 @@ class H(BaseHTTPRequestHandler):
                     wealth.delete_value(con, user["id"], i, day) if day else wealth.delete(con, user["id"], i)
                     return self.done(con)
                 if not day and (method, i is None) in (("POST", True), ("PUT", False)):
-                    return self.done(con, id=wealth.save(con, user["id"], i, *clean_wealth(b)))
+                    return self.done(con, id=wealth.save(con, user["id"], i, *clean_wealth(b), now()))
             if method == "PUT" and path == "/api/settings":
                 save_settings(con, b)
                 return self.done(con)
+            m = re.fullmatch(r"/api/recurring(?:/([0-9]{1,12}))?", path)
+            if m and (method, m.group(1) is None) in (("POST", True), ("PUT", False), ("DELETE", False)):
+                i = m.group(1) and int(m.group(1))
+                if method == "DELETE":
+                    con.execute("DELETE FROM recurring WHERE id=?", (exists(con, "recurring", i),))
+                    return self.done(con)
+                return self.done(con, id=save_recurring(con, i, b, user["name"]))
             m = re.fullmatch(r"/api/(tx|deposits|extras|transfers|moves|categories|fixed|people|accounts)(?:/(\d+))?", path)
             if m:
                 kind, i = m.group(1), int(m.group(2)) if m.group(2) else None
@@ -852,6 +1072,11 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/admin/mail" and method in ("PUT", "DELETE"):
                 users.save_mail(con, b) if method == "PUT" else users.forget_mail(con)
                 return self.done(con)
+            if (method, path) == ("PUT", "/api/admin/prices"):
+                con.execute("DELETE FROM server WHERE key='market_off'")
+                if b.get("on") is not True:
+                    con.execute("INSERT INTO server VALUES('market_off','1')")
+                return self.done(con)
             m = re.fullmatch(r"/api/admin/users/(\d+)", path)
             if m and method == "PUT":
                 users.set_admin(con, int(m.group(1)), b.get("admin") is True)
@@ -862,6 +1087,16 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/state":
             with DB() as con:
                 return self.send(200, state(con, user, year))
+        if path == "/api/securities":
+            text = " ".join(q.get("q", "").split())[:60]
+            with DB() as con:
+                currency, web = get(con, "currency", "EUR"), online(con)
+            if not web:
+                raise UserError("Prices from the internet are switched off")
+            if len(text) < 2:
+                raise UserError("Write an ISIN code, a name or a symbol")
+            self.server.allow(self.connection, 150)
+            return self.send(200, {"found": market.search(text, currency)})
         if path == "/api/wealth":
             with LOCK, DB() as con:
                 wealth.remember(con, today())
@@ -968,5 +1203,6 @@ if __name__ == "__main__":
             print(f"{account['name']} is now an administrator.")
         sys.exit()
     threading.Thread(target=daily_backup, daemon=True).start()
+    threading.Thread(target=scheduler, daemon=True).start()
     print(f"Conti di casa {VERSION} listening on :{PORT}", flush=True)
     Server(("0.0.0.0", PORT), H).serve_forever()

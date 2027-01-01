@@ -12,7 +12,7 @@ A shared household budget that runs on your own server. Set a monthly budget for
 - **It reconciles**: the app compares the money in your accounts with what you recorded and tells you when something is missing.
 - **Changes over time**: a new budget, rent or salary applies from the month you choose and leaves the past alone. Leftovers carry over from year to year.
 - **English and Italian**, any currency with cents, light and dark. Installs on the phone like an app.
-- **Tiny**: Python standard library and SQLite, no external dependencies, no tracking, no outside connections.
+- **Tiny**: Python standard library and SQLite, no external dependencies, no tracking. It connects to the internet only for emails and, if you use them, for the prices of securities.
 
 ## Install
 
@@ -50,6 +50,10 @@ Until the setup is complete, anyone who reaches the page can carry it out: do it
 *Wealth > Everything* adds up what you own and takes away what you owe: house and mortgage, savings deposits, investments, pension funds, and the accounts of the budget, which are already there. Values are written by hand, each with its date; a mortgage goes down by itself every month.
 
 Every item is **shared** or **personal**. The *Combined* view adds your part of what is shared, in equal parts among the people of the budget (50% for two). Personal items are sent only to their owner: not to the other accounts, not to administrators, and not in the copies the others download. Whoever manages the server can still read the database file and the daily copies, and can create a password code for any account.
+
+**Investment accounts** show cash, securities, average purchase price and gains. Securities can be looked up by ISIN, name or symbol, or written by hand. An investment among the fixed costs can reach an account by itself, and an automatic purchase then buys a security every month at the market price of the day and time you choose: correct it if your broker shows a different one. Nothing is really bought: the app only keeps the record.
+
+**Prices** come from Yahoo Finance, an unofficial source for personal use that may stop answering. The server sends only the codes of the securities. The administrator can switch this off in *Budget > Administration*; everything then works with prices written by hand. Only securities quoted in the currency of the budget are updated.
 
 ## Access and security
 
@@ -133,6 +137,8 @@ app/server.py     HTTP server, API, database
 app/ledger.py     all the maths
 app/export.py     Excel export
 app/wealth.py     shared and personal wealth
+app/portfolio.py  what is inside the investment accounts, and what repeats by itself
+app/market.py     prices of securities
 app/copies.py     reading a downloaded copy
 app/xlsx.py       minimal .xlsx writer
 app/users.py      accounts, sessions, forgotten passwords
