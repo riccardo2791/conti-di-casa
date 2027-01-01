@@ -2,7 +2,12 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.5.0 — 2027-01-01
+## v2.6.0 — 2027-01-01
+- Administration page, only for administrators: email settings, with a test, and who is an administrator
+- The first account to be completed is the administrator; on existing servers, the first one in the list
+- The `SMTP_` variables still work, but are no longer needed
+
+## v2.5.0 — 2027-01-01 (`2.5.0`)
 - Everyone signs in with their own account, on a page of the app: name or email and password
 - People already in the budget choose email and password at their first sign-in
 - New accounts can be requested from the sign-in page; someone already in confirms them

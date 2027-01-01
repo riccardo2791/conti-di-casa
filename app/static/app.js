@@ -56,6 +56,8 @@ async function load(){
     if(!S.empty&&!S.email&&!asked){asked=true;meForm()}}
   catch(e){if(!e.login)alertBox(e.message)}
 }
+let Admin=null;
+async function loadAdmin(){try{Admin=await api('/api/admin/mail');if(view==='admin')render()}catch(e){if(!e.login)alertBox(e.message)}}
 const alertBox=m=>{$('alert').innerHTML=`<div class="note bad">${esc(m)}</div>`;scrollTo(0,0)};
 function toast(m){const b=$('toast');b.textContent=m;b.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>b.classList.remove('on'),3500)}
 const cat=id=>S.cats.find(c=>c.id===id)||{name:'?'};
@@ -68,17 +70,19 @@ const curYear=()=>+S.month.slice(0,4);
 const NAV=()=>({today:t('Today'),movements:t('Movements'),trends:t('Trends'),accounts:t('Accounts'),budget:t('Budget')});
 const ADD=()=>({tx:t('Add expense'),deposits:t('Add deposit'),extras:t('Add one-off'),transfers:t('Move leftover'),moves:t('Move money')});
 function render(){
-  $('nav').hidden=!!S.empty;$('add').hidden=!!S.empty||view==='budget';
+  $('nav').hidden=!!S.empty;$('add').hidden=!!S.empty||view==='budget'||view==='admin';
   if(S.empty){Setup.render();return}
   currency(S.currency);const names=NAV();
-  $('title').textContent=view==='today'?'Conti di casa':names[view];
+  if(view==='admin'&&!S.admin)view='budget';
+  $('title').textContent=view==='today'?'Conti di casa':view==='admin'?t('Administration'):names[view];
   $('date').textContent=dlong(S.real_today);
   $('nav').setAttribute('aria-label',t('Sections'));
-  document.querySelectorAll('#nav button').forEach(b=>{b.querySelector('span').textContent=names[b.dataset.v];b.dataset.v===view?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current')});
+  document.querySelectorAll('#nav button').forEach(b=>{b.querySelector('span').textContent=names[b.dataset.v];b.dataset.v===(view==='admin'?'budget':view)?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current')});
   $('add').textContent=view==='accounts'?t('Add account'):view==='movements'?ADD()[seg]:t('Add expense');
   $('notes').innerHTML=[...new Set(S.notes.map(n=>n.note))].slice(0,150).map(n=>`<option value="${esc(n)}">`).join('');
   $('view').innerHTML=VIEWS[view]();
   if(view==='trends')charts();
+  if(view==='admin'&&!Admin)loadAdmin();
 }
 function meter(c){
   const debt=Math.max(-c.carry,0),plus=Math.max(c.carry,0),used=Math.max(c.spent,0)+debt,tick=plus+c.budget*S.day_frac,max=Math.max(plus+c.budget,used,1);
@@ -166,12 +170,23 @@ budget(){
   <h2>${t('Plan for {year}',{year:S.year})}</h2><div class="sheet">${R(t('Paid into the shared account'),a.common)}${a.bonus?R(t('Other income'),a.bonus):''}${R(t('Budget and fixed costs'),-a.plan_total)}
   ${SUM(t('Left over'),a.margin)}${a.invest?R(t('Investments'),a.invest)+SUM(t('Savings'),a.saving):''}${a.personal?R(t('Salaries that stay personal'),a.personal):''}</div>
   <h2>${t('Settings')}</h2><div class="sheet"><button class="row" data-act="settings"><b>${t('General')}</b><span class="amt">${S.currency}</span><span class="sub">${t('Language, currency, goal, first month, starting savings')}</span></button>
+  ${S.admin?`<button class="row" data-go="admin"><b>${t('Administration')}</b><span class="amt small">${S.mail?'':t('To set up')}</span><span class="sub">${t('Emails and administrators of this server')}</span></button>`:''}
 </div>
   <h2>${t('Access')}</h2><div class="sheet"><button class="row" data-act="me"><b>${esc(S.me)}</b><span class="amt small">${t('It is you')}</span><span class="sub"><span>${esc(S.email||t('Add your email'))}</span><span>${t('Email and password')}</span></span></button>
   ${S.users.filter(u=>u.name!==S.me).map(u=>u.status==='pending'?ask(u):`<div class="row"><b>${esc(u.name)}</b>${u.status==='new'?`<button class="danger small" data-refuse="${u.id}">${t('Remove')}</button><span class="sub">${t('Chooses email and password at the first sign-in')}</span>`:''}</div>`).join('')}</div>
-  <div class="acts"><button data-act="logout">${t('Sign out')}</button>${S.mail?`<button data-act="mailtest">${t('Send me a test email')}</button>`:''}</div>
-  ${S.mail?'':`<p class="small mut">${t('This server cannot send emails yet, so a forgotten password needs a code created on the server. The README explains how to set up email.')}</p>`}
+  <div class="acts"><button data-act="logout">${t('Sign out')}</button></div>
+  ${S.mail?'':`<p class="small mut">${S.admin?t('Emails are not set up: without them a forgotten password needs a code created on the server. You can set them up in Administration.'):t('This server cannot send emails yet: if you forget the password, ask the administrator for a code.')}</p>`}
   <h2>${t('Data')}</h2><div class="sheet pad"><p>${t('Export {year} to Excel, or download a copy of everything to keep safe.',{year:S.year})}</p><div class="acts"><a class="btn" href="/api/export.xlsx?year=${S.year}&lang=${LANG}" download>${t('Export to Excel')}</a><a class="btn" href="/api/backup" download>${t('Download a copy')}</a><button data-act="restore">${t('Restore a copy')}</button><button class="danger" data-act="reset">${t('Start over')}</button></div><p class="small mut" style="margin-bottom:0">${t('Version {v}',{v:S.version})}</p></div>`;
+},
+admin(){
+  const m=Admin||{},on=!!m.host,act=S.users.filter(u=>u.status==='active');
+  return `<button class="link" data-go="budget" style="margin:-4px 0 8px">${t('Back to Budget')}</button>
+  <h2 style="margin-top:0">${t('Emails')}</h2><p class="small mut">${t('They are used to send the code to those who forget their password.')}</p>
+  <div class="sheet">${!Admin?`<div class="pad mut">${t('Loading…')}</div>`:on?`<div class="row"><span>${t('Mail server')}</span><span class="amt">${esc(m.host)}</span></div><div class="row"><span>${t('Port')}</span><span class="amt">${m.port}</span></div>${m.user?`<div class="row"><span>${t('User')}</span><span class="amt">${esc(m.user)}</span></div>`:''}<div class="row"><span>${t('Sender')}</span><span class="amt">${esc(m.from||m.user)}</span></div><div class="row"><span>${t('Password')}</span><span class="amt">${m.has_password?t('Set'):t('None')}</span></div>`:`<div class="pad">${t('Not set up yet.')}</div>`}</div>
+  ${m.source==='server'?`<p class="small mut">${t('These come from the variables of the server. What you write here takes their place.')}</p>`:''}
+  <div class="acts"><button class="${on?'':'main'}" data-act="mail">${on?t('Change'):t('Set up emails')}</button>${on?`<button data-act="mailtest">${t('Send me a test email')}</button>`:''}${m.source==='app'?`<button class="danger" data-act="nomail">${t('Remove')}</button>`:''}</div>
+  <h2>${t('Administrators')}</h2><p class="small mut">${t('Only they see this page.')}</p>
+  <div class="sheet">${act.map(u=>`<label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-admin="${u.id}" ${u.admin?'checked':''}><b>${esc(u.name)}</b>${u.name===S.me?`<span class="tag">${t('It is you')}</span>`:''}</label>`).join('')}</div>`;
 }};
 const ask=u=>`<div class="row ask"><b>${t('{name} asks to get in',{name:esc(u.name)})}</b><span class="sub">${esc(u.email||'')}</span><div class="acts" style="margin-top:6px"><button class="main" data-approve="${u.id}">${t('Let in')}</button><button data-refuse="${u.id}">${t('Refuse')}</button></div></div>`;
 const yearSel=()=>`<select id="fyear" aria-label="${t('Year')}">${S.years.map(y=>`<option ${y===S.year?'selected':''}>${y}</option>`).join('')}</select>`;
@@ -327,7 +342,15 @@ function meForm(){
 }
 function logout(){form({title:t('Sign out'),fields:[{k:'everywhere',l:t('On all my devices'),t:'check',v:false}],ok:t('Sign out'),save:async o=>{await api('/api/logout','POST',o);asked=false;year=mon=null;fcat=acat=''}})}
 async function user(i,method){try{await api('/api/users/'+i,method);await load();toast(method==='PUT'?t('Now they can sign in'):t('Removed'))}catch(e){alertBox(e.message)}}
-async function mailTest(){toast(t('Sending…'));try{await api('/api/mail-test','POST',{lang:LANG});toast(t('Sent to {email}',{email:S.email}))}catch(e){alertBox(e.message)}}
+async function mailTest(){toast(t('Sending…'));try{await api('/api/admin/mail-test','POST',{lang:LANG});toast(t('Sent to {email}',{email:S.email}))}catch(e){alertBox(e.message)}}
+function mailForm(){const m=Admin?.host?Admin:{host:'smtp.gmail.com',port:587,user:'',from:''};
+  form({title:t('Emails'),intro:t('With Gmail leave server and port as they are. The password is not the usual one: create an "app password" in your Google account, under Security, after turning on 2-step verification.'),fields:[
+    {k:'host',l:t('Mail server'),t:'text',v:m.host},{k:'port',l:t('Port'),t:'number',v:m.port,hint:t('587 for most providers, 465 for some.')},{k:'user',l:t('User'),t:'text',v:m.user,hint:t('Usually your full email address.')},
+    {k:'password',l:t('Password'),t:'password',hint:m.has_password?t('Leave empty to keep the current one.'):''},{k:'from',l:t('Sender (optional)'),t:'text',v:m.from===m.user?'':m.from,hint:t('The address the emails come from, if it is different from the user.')}],
+   save:async o=>{await api('/api/admin/mail','PUT',o);Admin=null;return t('Saved. Now send yourself a test email')}});
+}
+function noMail(){form({title:t('Remove the email settings?'),intro:t('Whoever forgets the password will need a code created on the server.'),fields:[],ok:t('Remove'),save:async()=>{await api('/api/admin/mail','DELETE');Admin=null;return t('Removed')}})}
+async function setAdmin(el){try{await api('/api/admin/users/'+el.dataset.admin,'PUT',{admin:el.checked});await load();toast(t('Saved'))}catch(e){el.checked=!el.checked;alertBox(e.message)}}
 function balanceForm(){form({title:t('Write off the difference'),intro:t('{a} will be added to or taken from the starting savings, so that the accounts reconcile again. Do it only after looking for a forgotten movement.',{a:eur(S.balance.check)}),fields:[],ok:t('Write off'),save:async()=>{await api('/api/settings','PUT',{balance_now:true});return t('The accounts reconcile')}})}
 function resetForm(){form({title:t('Delete everything and start over?'),intro:t('Budgets, movements and accounts are deleted and the setup starts again. A safety copy is kept in the backup folder on the server.'),fields:[{k:'sure',l:t('I want to delete everything'),t:'check',v:false}],ok:t('Delete everything'),save:async o=>{if(!o.sure)throw new Error(t('Tick the box to confirm.'));await api('/api/reset','POST',{confirm:true});Setup.clear();view='today';year=mon=null;fcat=acat='';}})}
 function restoreFile(){
@@ -346,12 +369,12 @@ function goBack(){
   if(!S)return false;
   if(S.empty){const b=document.querySelector('[data-nav="-1"]');b?.click();return !!b}
   if(view==='today')return false;
-  view='today';render();scrollTo(0,0);return true;
+  view=view==='admin'?'budget':'today';render();scrollTo(0,0);return true;
 }
 
 /* ---------------------------------------------------------------- events */
 const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm,moves:moneyForm};
-const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mailtest:mailTest,balance:balanceForm,reset:resetForm};
+const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mail:mailForm,nomail:noMail,mailtest:mailTest,balance:balanceForm,reset:resetForm};
 $('nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;render();scrollTo(0,0)}};
 $('add').onclick=()=>view==='accounts'?accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
 $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
@@ -360,7 +383,7 @@ $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.
   else if(d.approve)user(d.approve,'PUT');
   else if(d.refuse)user(d.refuse,'DELETE');
   else if(S.empty)Setup.click(b);
-  else if(d.go){view=d.go;render();scrollTo(0,0)}
+  else if(d.go){view=d.go;Admin=null;render();scrollTo(0,0)}
   else if(d.cat){acat=d.cat;view='trends';render();scrollTo(0,0)}
   else if(d.seg){seg=d.seg;render()}
   else if(d.edit)FORMS[seg](S[seg].find(x=>x.id===+d.edit));
@@ -370,7 +393,7 @@ $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.
   else if(d.per)perForm(per(+d.per))};
 $('view').oninput=e=>{if(S?.empty)Setup.input(e.target)};
 $('view').onkeydown=e=>{if(S?.empty&&e.key==='Enter'&&e.target.tagName==='INPUT'){e.preventDefault();document.querySelector('[data-nav="1"]').click()}};
-$('view').onchange=e=>{if(!S||S.empty)return;const v=e.target.value;switch(e.target.id){
+$('view').onchange=e=>{if(!S||S.empty)return;if(e.target.dataset.admin){setAdmin(e.target);return}const v=e.target.value;switch(e.target.id){
   case'fmon':mon=v;break;case'fcat':fcat=v;break;case'acat':acat=v;break;case'fyear':year=+v;mon=null;load();return;default:return}render()};
 $('dlg').addEventListener('click',e=>{if(e.target===$('dlg'))$('dlg').close()});
 let rw=innerWidth;addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWidth;if(S&&!S.empty&&view==='trends')charts()}});

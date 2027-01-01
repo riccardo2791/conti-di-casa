@@ -1,7 +1,8 @@
 """Accounts: sign-in, sessions, new accounts, forgotten passwords.
 
 An account is "new" (a name without a password: it is asked at the first sign-in), "pending" (waiting for someone
-who is already in to confirm it) or "active". The very first account to be completed is active straight away.
+who is already in to confirm it) or "active". The very first account to be completed is active straight away, and is
+the administrator.
 Passwords and codes are never stored or sent by email: the database holds only what is needed to check them.
 """
 import hashlib
@@ -10,6 +11,7 @@ import os
 import re
 import secrets
 import smtplib
+import socket
 import ssl
 import threading
 import time
@@ -18,15 +20,17 @@ from email.message import EmailMessage
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, email TEXT COLLATE NOCASE UNIQUE, password TEXT,
-  status TEXT NOT NULL DEFAULT 'new', created REAL);
+  status TEXT NOT NULL DEFAULT 'new', created REAL, admin INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, seen REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS codes(user INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, hash TEXT NOT NULL, expires REAL NOT NULL,
   tries INTEGER DEFAULT 0, sent REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS server(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 SESSION_DAYS = 90
 CODE_MINUTES = 15
 MAX_PENDING = 5
-SMTP = {k: os.environ.get("SMTP_" + k.upper(), "").strip() for k in ("host", "port", "user", "password", "from")}
+ENV_MAIL = {k: os.environ.get("SMTP_" + k.upper(), "").strip() for k in ("host", "port", "user", "password", "from")}
+EMAIL = re.compile(r"[^@\s<>,;:\"]+@[^@\s<>,;:\"]+\.[^@\s<>,;:\"]+", re.ASCII)
 FAILED, LOCK = {}, threading.Lock()
 
 
@@ -83,7 +87,7 @@ def v_name(v):
 
 def v_email(con, v, i=None):
     s = str(v or "").strip()
-    if len(s) > 200 or not re.fullmatch(r"[^@\s<>,;:\"]+@[^@\s<>,;:\"]+\.[^@\s<>,;:\"]+", s) or not s.isascii():
+    if len(s) > 200 or not EMAIL.fullmatch(s):
         raise UserError("This email address is not valid")
     if con.execute("SELECT 1 FROM users WHERE email=? AND id IS NOT ?", (s, i)).fetchone():
         raise UserError("This email address is already in use")
@@ -122,7 +126,22 @@ def complete(con, i, email, password):
     """Email and password of an account that did not have them."""
     status = "pending" if anyone(con) else "active"
     con.execute("UPDATE users SET email=?,password=?,status=? WHERE id=?", (v_email(con, email, i), hash_password(password), status, i))
+    ensure_admin(con)
     return status
+
+
+def ensure_admin(con):
+    """There is always an administrator: the first active account, until someone changes it."""
+    if not con.execute("SELECT 1 FROM users WHERE admin=1 AND status='active'").fetchone():
+        con.execute("UPDATE users SET admin=1 WHERE id=(SELECT MIN(id) FROM users WHERE status='active')")
+
+
+def set_admin(con, i, on):
+    if not con.execute("SELECT 1 FROM users WHERE id=? AND status='active'", (i,)).fetchone():
+        raise UserError("Item not found: reload the page")
+    if not on and con.execute("SELECT COUNT(*) FROM users WHERE admin=1 AND status='active' AND id<>?", (i,)).fetchone()[0] == 0:
+        raise UserError("There must be at least one administrator")
+    con.execute("UPDATE users SET admin=? WHERE id=?", (int(bool(on)), i))
 
 
 def register(con, name, email, password):
@@ -186,6 +205,57 @@ def by_session(con, token):
     return (r, r["seen"] < time.time() - 86400) if r else (None, False)
 
 
+# ---------------------------------------------------------------- email settings
+def mail_settings(con):
+    """What the administrator wrote in the app or, failing that, the SMTP_ variables."""
+    own = {r["key"][5:]: r["value"] for r in con.execute("SELECT * FROM server WHERE key LIKE 'mail\\_%' ESCAPE '\\'")}
+    return {**dict.fromkeys(ENV_MAIL, ""), **own, "source": "app"} if own.get("host") else {**ENV_MAIL, "source": "server" if ENV_MAIL["host"] else ""}
+
+
+def show_mail(con):
+    """For the administration page. The password never leaves the server."""
+    m = mail_settings(con)
+    return {"host": m["host"], "port": int(m["port"] or 587), "user": m["user"], "from": m["from"], "has_password": bool(m["password"]), "source": m["source"]}
+
+
+def save_mail(con, b):
+    host, user, sender = (str(b.get(k) or "").strip() for k in ("host", "user", "from"))
+    port, password = b.get("port"), str(b.get("password") or "")
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,250}[A-Za-z0-9])?", host):
+        raise UserError("The mail server address is not valid")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise UserError("The port is not valid: it is usually 587 or 465")
+    if any(ord(c) < 32 for c in user + password) or len(user) > 200 or len(password) > 500:
+        raise UserError("Invalid request")
+    old = mail_settings(con)
+    if user and not password:
+        if (old["host"].lower(), old["user"]) != (host.lower(), user) or not old["password"]:
+            raise UserError("Write the password too: the server or the user has changed")      # never hand a saved password to another server
+        password = old["password"]
+    if host.lower() == "smtp.gmail.com":
+        password = password.replace(" ", "")      # Google shows it in groups of four
+    sender = sender or user
+    if not EMAIL.fullmatch(sender):
+        raise UserError("The sender must be an email address")
+    for k, v in (("host", host), ("port", port), ("user", user), ("password", password), ("from", sender)):
+        con.execute("INSERT OR REPLACE INTO server VALUES(?,?)", ("mail_" + k, str(v)))
+
+
+def forget_mail(con):
+    con.execute("DELETE FROM server WHERE key LIKE 'mail\\_%' ESCAPE '\\'")
+
+
+def why(e):
+    """A mail error in words that help to fix it."""
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        return UserError("The mail server refused the user or the password. With Gmail you need an app password, not the usual one")
+    if isinstance(e, ssl.SSLError) or isinstance(e, smtplib.SMTPNotSupportedError):
+        return UserError("The secure connection to the mail server failed: check the port, usually 587 or 465")
+    if isinstance(e, (socket.gaierror, TimeoutError, ConnectionError, smtplib.SMTPServerDisconnected)):
+        return UserError("The mail server cannot be reached: check the address and the port")
+    return UserError("The email could not be sent: {why}", why=str(e)[:200])
+
+
 # ---------------------------------------------------------------- forgotten password
 MAIL = {
     "en": ("Your code for Conti di casa", "Hello {name},\n\nthis is the code to choose a new password:\n\n    {code}\n\n"
@@ -196,20 +266,21 @@ MAIL = {
 TEST = {"en": ("Test from Conti di casa", "Emails from your server work.\n"), "it": ("Prova da Conti di casa", "L'invio delle email dal tuo server funziona.\n")}
 
 
-def mail_ready():
-    return bool(SMTP["host"] and (SMTP["from"] or SMTP["user"]))
+def mail_ready(con):
+    m = mail_settings(con)
+    return bool(m["host"] and (m["from"] or m["user"]))
 
 
-def send_mail(to, subject, text):
+def send_mail(smtp, to, subject, text):
     m = EmailMessage()
-    m["From"], m["To"], m["Subject"] = SMTP["from"] or SMTP["user"], to, subject
+    m["From"], m["To"], m["Subject"] = smtp["from"] or smtp["user"], to, subject
     m.set_content(text)
-    port, tls = int(SMTP["port"] or 587), ssl.create_default_context()
-    with (smtplib.SMTP_SSL(SMTP["host"], port, timeout=20, context=tls) if port == 465 else smtplib.SMTP(SMTP["host"], port, timeout=20)) as s:
+    port, tls = int(smtp["port"] or 587), ssl.create_default_context()
+    with (smtplib.SMTP_SSL(smtp["host"], port, timeout=20, context=tls) if port == 465 else smtplib.SMTP(smtp["host"], port, timeout=20)) as s:
         if port != 465:
             s.starttls(context=tls)      # never send a password or a code in the clear
-        if SMTP["user"]:
-            s.login(SMTP["user"], SMTP["password"])
+        if smtp["user"]:
+            s.login(smtp["user"], smtp["password"])
         s.send_message(m)
 
 
@@ -221,7 +292,7 @@ def new_code(con, i, minutes=CODE_MINUTES):
 
 def forgot(con, who, lang):
     """Sends a code. The answer is the same whether the account exists or not."""
-    if not mail_ready():
+    if not mail_ready(con):
         raise UserError("Email is not set up on this server")
     u = find(con, who)
     if not u or u["status"] != "active" or not u["email"]:
@@ -231,10 +302,11 @@ def forgot(con, who, lang):
         return
     code = new_code(con, u["id"])
     subject, text = MAIL.get(lang, MAIL["en"])
+    smtp = mail_settings(con)
 
     def work():
         try:
-            send_mail(u["email"], subject, text.format(name=u["name"], code=code, n=CODE_MINUTES))
+            send_mail(smtp, u["email"], subject, text.format(name=u["name"], code=code, n=CODE_MINUTES))
         except Exception as e:
             print("EMAIL ERROR", repr(e), flush=True)
     threading.Thread(target=work, daemon=True).start()

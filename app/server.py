@@ -3,7 +3,7 @@
 Minimal server: Python standard library + SQLite.
 Environment variables:
   HOSTS     optional: other host names the app is opened with before the first account exists ("budget.example.com")
-  SMTP_HOST, SMTP_PORT (587), SMTP_USER, SMTP_PASSWORD, SMTP_FROM   optional: to send the codes for forgotten passwords
+  SMTP_HOST, SMTP_PORT (587), SMTP_USER, SMTP_PASSWORD, SMTP_FROM   optional: email, if it is not set up in the app
   DATA_DIR  database folder (default /data)
   PORT      port (default 8080)
 """
@@ -55,7 +55,7 @@ APP_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -137,6 +137,10 @@ def init_db():
                 if locked and p["password"]:
                     con.execute("UPDATE users SET password=?,status='active' WHERE name=?", (p["password"], p["name"]))
         con.execute("UPDATE people SET password=NULL")
+        # before v2.6
+        if "admin" not in {r["name"] for r in con.execute("PRAGMA table_info(users)")}:
+            con.execute("ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0")
+        users.ensure_admin(con)
 
 
 def today():
@@ -183,11 +187,11 @@ def daily_backup():
 
 
 def copy_to_download(path):
-    """A copy of the budget without anything that lets someone in: no passwords, emails or sessions."""
+    """A copy of the budget without anything that lets someone in: no passwords, emails, sessions or server settings."""
     backup(path)
     con = sqlite3.connect(path)
     try:
-        con.executescript("DELETE FROM sessions; DELETE FROM codes; UPDATE users SET email=NULL,password=NULL,status='new';")
+        con.executescript("DELETE FROM sessions; DELETE FROM codes; DELETE FROM server; UPDATE users SET email=NULL,password=NULL,status='new',admin=0;")
         con.commit()
         con.execute("VACUUM")
     finally:
@@ -208,7 +212,7 @@ def restore(data):
                 raise UserError("This file is not a copy made by this app")
             safety_copy("before-restore")
             with DB() as con:
-                keep = {t: [tuple(r) for r in con.execute(f"SELECT * FROM {t}")] for t in ("users", "sessions", "codes")} if users.anyone(con) else None
+                keep = {t: [tuple(r) for r in con.execute(f"SELECT * FROM {t}")] for t in ("users", "sessions", "codes", "server")} if users.anyone(con) else None
             dst = sqlite3.connect(DB_PATH, timeout=10)
             try:
                 src.backup(dst)
@@ -224,6 +228,7 @@ def restore(data):
     if keep:
         with DB() as con:
             con.execute("DELETE FROM users")
+            con.execute("DELETE FROM server")
             for t, rows in keep.items():
                 for row in rows:
                     con.execute(f"INSERT INTO {t} VALUES({','.join('?' * len(row))})", row)
@@ -417,8 +422,8 @@ def save_settings(con, b):
 # ---------------------------------------------------------------- state
 def state(con, user, year=None):
     s = compute(con, today(), year)
-    s.update({"me": user["name"] if user else "", "email": user["email"] or "" if user else "", "mail": users.mail_ready(), "version": VERSION,
-              "users": [{"id": u["id"], "name": u["name"], "status": u["status"], "email": u["email"] if u["status"] == "pending" else None}
+    s.update({"me": user["name"] if user else "", "email": user["email"] or "" if user else "", "mail": users.mail_ready(con), "admin": bool(user and user["admin"]), "version": VERSION,
+              "users": [{"id": u["id"], "name": u["name"], "status": u["status"], "admin": bool(u["admin"]), "email": u["email"] if u["status"] == "pending" else None}
                         for u in con.execute("SELECT * FROM users ORDER BY id")] if user else []})
     if s.get("empty"):
         return s
@@ -686,19 +691,14 @@ class H(BaseHTTPRequestHandler):
                 return self.door(con, path, entry)
             first = not claimed and not ready            # an empty server: whoever arrives sets it up
             if user is None and not (first and path in ("/api/state", "/api/setup", "/api/restore")):
-                return self.send(401, {"error": "Sign in", "params": {}, "mail": users.mail_ready()})
+                return self.send(401, {"error": "Sign in", "params": {}, "mail": users.mail_ready(con)})
         year = int(q["year"]) if q.get("year", "").isdigit() else None
         if method == "GET":
             return self.route_get(path, q, year, user)
-        if method == "POST" and path == "/api/mail-test":
-            if not users.mail_ready() or not user["email"]:
-                raise UserError("Email is not set up on this server")
-            subject, text = users.TEST.get(self.body().get("lang"), users.TEST["en"])
-            try:
-                users.send_mail(user["email"], subject, text)
-            except Exception as e:
-                raise UserError("The email could not be sent: {why}", why=str(e)[:200])
-            return self.send(200, {"ok": True})
+        if path.startswith("/api/admin/"):
+            if not user["admin"]:
+                return self.fail(403, "Only an administrator can do this")
+            return self.administration(method, path, user)
         if method == "POST" and path == "/api/restore":
             data = self.raw_body(100_000_000)
             with LOCK:
@@ -783,10 +783,40 @@ class H(BaseHTTPRequestHandler):
             return self.done(con)
         return enter(users.reset(con, b.get("who"), b.get("code"), b.get("password")))
 
+    def administration(self, method, path, user):
+        b = self.body() if method in ("POST", "PUT") else {}
+        if (method, path) == ("POST", "/api/admin/mail-test"):       # sending takes time: not while holding the lock
+            with DB() as con:
+                ready, smtp = users.mail_ready(con), users.mail_settings(con)
+            if not ready:
+                raise UserError("Email is not set up on this server")
+            if not user["email"]:
+                raise UserError("Add your email")
+            try:
+                users.send_mail(smtp, user["email"], *users.TEST.get(b.get("lang"), users.TEST["en"]))
+            except Exception as e:
+                print("EMAIL ERROR", repr(e), flush=True)
+                raise users.why(e)
+            return self.send(200, {"ok": True})
+        with LOCK, DB() as con:
+            if path == "/api/admin/mail" and method in ("PUT", "DELETE"):
+                users.save_mail(con, b) if method == "PUT" else users.forget_mail(con)
+                return self.done(con)
+            m = re.fullmatch(r"/api/admin/users/(\d+)", path)
+            if m and method == "PUT":
+                users.set_admin(con, int(m.group(1)), b.get("admin") is True)
+                return self.done(con)
+        return self.fail(404, "Not found")
+
     def route_get(self, path, q, year, user):
         if path == "/api/state":
             with DB() as con:
                 return self.send(200, state(con, user, year))
+        if path == "/api/admin/mail":
+            if not user["admin"]:
+                return self.fail(403, "Only an administrator can do this")
+            with DB() as con:
+                return self.send(200, users.show_mail(con))
         if path == "/api/export.xlsx":
             with DB() as con:
                 s = state(con, user, year)
@@ -833,6 +863,14 @@ if __name__ == "__main__":
             if not account or account["status"] != "active":
                 sys.exit("No active account with this name or email.")
             print(f"Code for {account['name']}, valid for 60 minutes: {users.new_code(db, account['id'], 60)}")
+        sys.exit()
+    if len(sys.argv) == 3 and sys.argv[1] == "make-admin":      # docker exec conti python server.py make-admin NAME
+        with DB() as db:
+            account = users.find(db, sys.argv[2])
+            if not account or account["status"] != "active":
+                sys.exit("No active account with this name or email.")
+            users.set_admin(db, account["id"], True)
+            print(f"{account['name']} is now an administrator.")
         sys.exit()
     threading.Thread(target=daily_backup, daemon=True).start()
     print(f"Conti di casa {VERSION} listening on :{PORT}", flush=True)

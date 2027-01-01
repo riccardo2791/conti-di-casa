@@ -28,6 +28,8 @@ PLAN = {
     "accounts": [{"name": "Bank", "kind": "account", "balance": 105000}, {"name": "Card", "kind": "debt", "balance": 5000}],
 }
 
+MAIL = {"host": "smtp.example.com", "port": 587, "user": "home@example.com", "password": "mail-secret", "from": ""}
+
 
 class Ledger(unittest.TestCase):
     day = dt.date(2030, 1, 10)
@@ -56,6 +58,7 @@ class Ledger(unittest.TestCase):
         with S.DB() as c:
             S.wipe(c)
             c.execute("DELETE FROM users")
+            c.execute("DELETE FROM server")
         U.FAILED.clear()
         self.cookie = None
         self.ok("/api/setup", "POST", PLAN)
@@ -336,8 +339,9 @@ class Ledger(unittest.TestCase):
     def test_forgotten_password(self):
         ask = {"who": "anna@example.com", "lang": "en"}
         self.assertEqual(self.guest("/api/forgot", ask)[0], 400)        # email not set up
-        sent, old = [], (U.SMTP, U.send_mail)
-        U.SMTP, U.send_mail = {"host": "h", "port": "", "user": "u", "password": "", "from": ""}, lambda *a: sent.append(a)
+        sent, old = [], U.send_mail
+        self.ok("/api/admin/mail", "PUT", MAIL)
+        U.send_mail = lambda smtp, *a: sent.append(a)
         try:
             self.assertEqual(self.guest("/api/forgot", {"who": "nobody", "lang": "en"}), self.guest("/api/forgot", ask))
             self.guest("/api/forgot", ask)
@@ -346,7 +350,7 @@ class Ledger(unittest.TestCase):
                     break
                 threading.Event().wait(.02)
         finally:
-            U.SMTP, U.send_mail = old
+            U.send_mail = old
         self.assertEqual([m[0] for m in sent], ["anna@example.com"])    # one email, even when asked twice
         self.assertNotIn("secret-anna", sent[0][2])
         code = re.search(r"\d{8}", sent[0][2]).group()
@@ -365,6 +369,59 @@ class Ledger(unittest.TestCase):
         for _ in range(5):
             self.assertEqual(self.guest("/api/reset-password", {"who": "Anna", "code": wrong, "password": "brand-new-one"})[0], 400)
         self.assertEqual(self.guest("/api/reset-password", {"who": "Anna", "code": code, "password": "brand-new-one"})[0], 400)
+
+    def add_luca(self):
+        with S.DB() as c:
+            i, _ = U.register(c, "Luca", "luca@example.com", "secret-luca")
+            U.approve(c, i)
+        return i
+
+    def test_administrator(self):
+        s = self.state()
+        anna = s["users"][0]["id"]
+        self.assertTrue(s["admin"])
+        luca = self.add_luca()
+        self.assertFalse(self.ok("/api/state", auth="Luca:secret-luca")["admin"])
+        for method, path, body in (("GET", "/api/admin/mail", None), ("PUT", "/api/admin/mail", MAIL), ("DELETE", "/api/admin/mail", None),
+                                   ("POST", "/api/admin/mail-test", {}), ("PUT", f"/api/admin/users/{luca}", {"admin": True})):
+            self.assertEqual(self.call(path, method, body, auth="Luca:secret-luca")[0], 403, path)
+            self.assertEqual(self.call(path, method, body, Cookie="x=1")[0], 401, path)
+        self.assertEqual(self.call(f"/api/admin/users/{anna}", "PUT", {"admin": False})[0], 400)      # the last one
+        self.ok(f"/api/admin/users/{luca}", "PUT", {"admin": True})
+        self.ok(f"/api/admin/users/{anna}", "PUT", {"admin": False})
+        self.assertEqual(self.call("/api/admin/mail")[0], 403)
+        self.ok("/api/admin/mail", auth="Luca:secret-luca")
+
+    def test_upgrade_makes_the_first_account_administrator(self):
+        self.add_luca()
+        with S.DB() as c:
+            c.execute("ALTER TABLE users DROP COLUMN admin")
+        S.init_db()
+        self.assertEqual([u["admin"] for u in self.state()["users"]], [True, False])
+
+    def test_mail_settings(self):
+        self.assertEqual(self.ok("/api/admin/mail")["host"], "")
+        for bad in ({"host": ""}, {"host": "a b"}, {"host": "x\r\ny"}, {"port": 0}, {"port": "587"}, {"password": ""}, {"from": "me"}, {"user": "no-address"}):
+            self.assertEqual(self.call("/api/admin/mail", "PUT", {**MAIL, **bad})[0], 400, bad)
+        self.ok("/api/admin/mail", "PUT", MAIL)
+        code, raw = self.call("/api/admin/mail")
+        self.assertNotIn(b"mail-secret", raw)
+        self.assertEqual(json.loads(raw), {"host": "smtp.example.com", "port": 587, "user": "home@example.com", "from": "home@example.com", "has_password": True, "source": "app"})
+        self.assertTrue(self.state()["mail"])
+        self.ok("/api/admin/mail", "PUT", {**MAIL, "password": "", "from": "other@example.com"})      # the password stays
+        with S.DB() as c:
+            self.assertEqual(U.mail_settings(c)["password"], "mail-secret")
+        self.assertEqual(self.call("/api/admin/mail", "PUT", {**MAIL, "password": "", "host": "evil.example.com"})[0], 400)
+        copy = self.call("/api/backup")[1]
+        self.assertNotIn(b"mail-secret", copy)
+        self.ok("/api/restore?replace=1", "POST", copy)
+        self.ok("/api/reset", "POST", {"confirm": True})
+        self.assertEqual((self.ok("/api/admin/mail")["has_password"], self.ok("/api/admin/mail")["host"]), (True, "smtp.example.com"))
+        self.ok("/api/admin/mail", "PUT", {**MAIL, "host": "smtp.gmail.com", "password": "abcd efgh ijkl mnop"})
+        with S.DB() as c:
+            self.assertEqual(U.mail_settings(c)["password"], "abcdefghijklmnop")
+        self.ok("/api/admin/mail", "DELETE")
+        self.assertEqual(self.ok("/api/admin/mail")["host"], "")
 
     def test_own_account(self):
         self.assertEqual(self.call("/api/me", "PUT", {"email": "a@example.com", "current": "wrong"})[0], 400)
