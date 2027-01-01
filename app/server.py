@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import copies
 import users
+import wealth
 from export import export_xlsx
 from ledger import account_balances, add_months, compute, days_in, quota, ym
 from users import UserError
@@ -58,10 +59,11 @@ APP_FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
     "/login.js": ("login.js", "text/javascript; charset=utf-8"),
+    "/wealth.js": ("wealth.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.6.1"
+VERSION = "2.7.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -126,6 +128,7 @@ def init_db():
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
         con.executescript(users.SCHEMA)
+        con.executescript(wealth.SCHEMA)
         # databases created before v2
         if "password" not in {r["name"] for r in con.execute("PRAGMA table_info(people)")}:
             con.execute("ALTER TABLE people ADD COLUMN password TEXT")
@@ -189,16 +192,21 @@ def daily_backup():
                 tmp.rename(f)
                 for old in sorted(folder.glob("conti-????-??-??.db"))[:-KEEP_BACKUPS]:
                     old.unlink()
+            with LOCK, DB() as con:
+                wealth.remember(con, today())
         except Exception as e:
             print("BACKUP ERROR", repr(e), flush=True)
         time.sleep(3600)
 
 
-def copy_to_download(path):
-    """A copy of the budget without anything that lets someone in: no passwords, emails, sessions or server settings."""
+def copy_to_download(path, me):
+    """A copy without anything that lets someone in (passwords, emails, sessions, server settings) and without what the
+    other accounts keep for themselves."""
     backup(path)
     con = sqlite3.connect(path)
     try:
+        wealth.keep_only(con, me)
+        con.commit()
         con.executescript("DELETE FROM sessions; DELETE FROM codes; DELETE FROM server; UPDATE users SET email=NULL,password=NULL,status='new',admin=0;")
         con.commit()
         con.execute("VACUUM")
@@ -206,7 +214,7 @@ def copy_to_download(path):
         con.close()
 
 
-def restore(data):
+def restore(data, me=None):
     """Replaces the budget with a copy downloaded from the app. The accounts of this server stay as they are."""
     tmp = DATA / f".restore-{threading.get_ident()}.db"
     try:
@@ -221,9 +229,10 @@ def restore(data):
             if fresh:
                 con.execute("DELETE FROM users")
             copies.write(con, found, fresh)
+            copies.write_wealth(con, found, None if fresh else me, today())
             if get(con, "start") is None:
                 raise copies.Bad()
-            json.dumps(state(con, None))             # a copy that cannot be shown is not accepted
+            json.dumps([state(con, None), wealth.report(con, me["id"] if me else None, today())])             # a copy that cannot be shown is not accepted
             con.commit()                             # here, so that a broken reference is caught too
     except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, ArithmeticError, StopIteration):
         raise UserError("This file is not a copy made by this app")
@@ -559,6 +568,32 @@ def save_account(con, i, b, user):
     return i
 
 
+def clean_wealth(b):
+    def day(v, future=False):
+        try:
+            d = dt.date.fromisoformat(str(v or ""))
+        except ValueError:
+            raise UserError("Invalid date")
+        if not 1970 <= d.year <= 2199:
+            raise UserError("Invalid date")
+        if d > today() and not future:
+            raise UserError("The date is in the future")
+        return d.isoformat()
+
+    kind = b.get("kind")
+    if kind not in wealth.KINDS or not isinstance(b.get("shared", False), bool):
+        raise UserError("Invalid request")
+    rate, payment = b.get("rate") or 0, v_cents(b.get("payment") or 0, "Instalment")
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 <= rate <= 50:
+        raise UserError("{what}: a number between {a} and {b} is needed", what="Interest rate in %", a=0, b=50)
+    if kind not in ("mortgage", "debt"):
+        rate = payment = 0
+    fields = {"name": v_text(b.get("name")), "kind": kind, "shared": b.get("shared", False), "emergency": int(bool(b.get("emergency")) and kind in ("account", "deposit", "investment")),
+              "day": v_int(b.get("day"), 1, 31, "Day it is charged") if payment else None,
+              "until": day(b["until"], True) if kind == "deposit" and b.get("until") else None, "note": v_text(b.get("note"), "Note", False, 120)}
+    return fields, {"date": day(b.get("date")), "amount": v_cents(b.get("amount"), "Value"), "rate": rate, "payment": payment}
+
+
 def delete(con, kind, i):
     exists(con, kind, i)
     if kind == "categories":
@@ -711,7 +746,7 @@ class H(BaseHTTPRequestHandler):
                 with DB() as con:
                     if get(con, "start") and q.get("replace") != "1":
                         raise UserError("There is already a ledger: confirm to replace it")
-                restore(data)
+                restore(data, user)
             return self.send(200, {"ok": True})
         b = self.body()                                  # before the lock, as above
         with LOCK, DB() as con:
@@ -746,6 +781,14 @@ class H(BaseHTTPRequestHandler):
                 safety_copy("before-reset")
                 wipe(con)
                 return self.done(con)
+            m = re.fullmatch(r"/api/wealth(?:/([0-9]{1,12})(?:/([0-9]{4}-[0-9]{2}-[0-9]{2}))?)?", path)
+            if m:
+                i, day = m.group(1) and int(m.group(1)), m.group(2)
+                if method == "DELETE" and i:
+                    wealth.delete_value(con, user["id"], i, day) if day else wealth.delete(con, user["id"], i)
+                    return self.done(con)
+                if not day and (method, i is None) in (("POST", True), ("PUT", False)):
+                    return self.done(con, id=wealth.save(con, user["id"], i, *clean_wealth(b)))
             if method == "PUT" and path == "/api/settings":
                 save_settings(con, b)
                 return self.done(con)
@@ -819,6 +862,10 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/state":
             with DB() as con:
                 return self.send(200, state(con, user, year))
+        if path == "/api/wealth":
+            with LOCK, DB() as con:
+                wealth.remember(con, today())
+                return self.send(200, wealth.report(con, user["id"], today()))
         if path == "/api/admin/mail":
             if not user["admin"]:
                 return self.fail(403, "Only an administrator can do this")
@@ -833,7 +880,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/backup":
             tmp = DATA / f".download-{threading.get_ident()}.db"
             try:
-                copy_to_download(tmp)
+                copy_to_download(tmp, user["id"])
                 data = tmp.read_bytes()
             finally:
                 tmp.unlink(missing_ok=True)

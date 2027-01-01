@@ -47,7 +47,7 @@ async function api(path,method='GET',body,raw){
   try{r=await fetch(path,{method,headers:body&&!raw?{'Content-Type':'application/json'}:{},body:raw?body:body?JSON.stringify(body):undefined,credentials:'same-origin'})}
   catch{throw new Error(t('The server is not answering. Check the network and try again: nothing has been lost.'))}
   const j=await r.json().catch(()=>({}));
-  if(r.status===401){S=null;Login.open(j);throw Object.assign(new Error(t('Sign in again.')),{login:true})}
+  if(r.status===401){S=null;Wealth.forget();Login.open(j);throw Object.assign(new Error(t('Sign in again.')),{login:true})}
   if(!r.ok){const p={...(j.params||{})};if(p.what)p.what=t(p.what);if(p.month)p.month=mname(p.month);throw new Error(j.error?t(j.error,p):t('Error {code}',{code:r.status}))}
   return j;
 }
@@ -78,10 +78,11 @@ function render(){
   $('date').textContent=dlong(S.real_today);
   $('nav').setAttribute('aria-label',t('Sections'));
   document.querySelectorAll('#nav button').forEach(b=>{b.querySelector('span').textContent=names[b.dataset.v];b.dataset.v===(view==='admin'?'budget':view)?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current')});
-  $('add').textContent=view==='accounts'?t('Add account'):view==='movements'?ADD()[seg]:t('Add expense');
+  $('add').textContent=view==='accounts'?Wealth.on?t('Add item'):t('Add account'):view==='movements'?ADD()[seg]:t('Add expense');
   $('notes').innerHTML=[...new Set(S.notes.map(n=>n.note))].slice(0,150).map(n=>`<option value="${esc(n)}">`).join('');
   $('view').innerHTML=VIEWS[view]();
   if(view==='trends')charts();
+  if(view==='accounts')Wealth.shown();
   if(view==='admin'&&!Admin)loadAdmin();
 }
 function meter(c){
@@ -145,8 +146,9 @@ trends(){
   <h2>${t('Month by month')}</h2><div class="sheet scroll">${table()}</div>`;
 },
 accounts(){
+  if(Wealth.on)return Wealth.tabs()+Wealth.view();
   const b=S.balance,ok=Math.abs(b.check)<100,kinds=Object.fromEntries(KINDS());
-  return `<div class="sheet">${S.accounts.map(a=>`<button class="row" data-acc="${a.id}"><b>${esc(a.name)}${a.kind==='account'?'':`<span class="tag">${kinds[a.kind]}</span>`}</b><span class="amt">${eur(a.kind==='debt'?-a.balance:a.balance)}</span><span class="sub"><span>${esc(a.note)}</span><span>${ago(a.at)}</span></span></button>`).join('')}
+  return `${Wealth.tabs()}<div class="sheet">${S.accounts.map(a=>`<button class="row" data-acc="${a.id}"><b>${esc(a.name)}${a.kind==='account'?'':`<span class="tag">${kinds[a.kind]}</span>`}</b><span class="amt">${eur(a.kind==='debt'?-a.balance:a.balance)}</span><span class="sub"><span>${esc(a.note)}</span><span>${ago(a.at)}</span></span></button>`).join('')}
   ${SUM(t('Total'),b.money)}</div>${S.accounts.length>1?`<div class="acts"><button data-act="money">${t('Move money')}</button></div>`:''}
   <div class="note ${ok?'':'bad'}" style="margin-top:14px"><b>${ok?t('The accounts reconcile'):t('To reconcile: {a}',{a:eur(b.check)})}</b><p class="small" style="margin-bottom:0">${ok?(b.check?t('Difference of {a} between the money in the accounts and what the movements say.',{a:eur(b.check)}):t('The money in the accounts matches the movements recorded.')):b.check<0?t('There is less money than the movements say. Update the balances, then look for an expense that was not recorded.'):t('There is more money than the movements say. Update the balances, then look for a deposit that was not recorded.')}</p>${b.check?`<button data-act="balance" style="margin-top:10px">${t('Write off the difference')}</button>`:''}</div>
   <h2>${t('What can really be spent')}</h2><div class="sheet">
@@ -199,12 +201,12 @@ function table(){
 
 /* ---------------------------------------------------------------- charts */
 function ticks(lo,hi){const raw=(hi-lo)/4||1,p=10**Math.floor(Math.log10(raw)),s=[1,2,2.5,5,10].map(k=>k*p).find(k=>k>=raw),o=[];for(let v=Math.floor(lo/s)*s;v<hi+s*.999;v+=s)o.push(v);return o}
-function plot(id,{lines=[],bars=null,refs=null,tip}){
-  const el=$(id),W=Math.max(300,el.clientWidth),H=W<500?210:250,L=54,P=8,T=10,B=24;
-  const all=[0,...lines.flatMap(l=>l.v),...(bars?bars.v:[]),...(refs||[])].filter(v=>v!=null),tk=ticks(Math.min(...all),Math.max(...all,100)),lo=tk[0],hi=tk.at(-1);
-  const bw=(W-L-P)/12,x=i=>L+bw*(i+.5),y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
+function plot(id,{lines=[],bars=null,refs=null,tip,names=M3.map((m,i)=>[m,MONTHS[i]])}){
+  const el=$(id),W=Math.max(300,el.clientWidth),H=W<500?210:250,P=8,T=10,B=24,N=names.length;
+  const all=[0,...lines.flatMap(l=>l.v),...(bars?bars.v:[]),...(refs||[])].filter(v=>v!=null),tk=ticks(Math.min(...all),Math.max(...all,100)),lo=tk[0],hi=tk.at(-1),L=Math.max(54,Math.max(...tk.map(v=>nf0.format(v/100).length))*7+10);
+  const bw=(W-L-P)/N,x=i=>L+bw*(i+.5),y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
   let g=tk.map(v=>`<line x1="${L}" x2="${W-P}" y1="${y(v)}" y2="${y(v)}" stroke="var(--rule)" stroke-width="${v===0?1.6:.8}"/><text x="${L-7}" y="${y(v)+4}" text-anchor="end">${nf0.format(v/100)}</text>`).join('');
-  g+=M3.map((m,i)=>`<text x="${x(i)}" y="${H-6}" text-anchor="middle">${W<430?m[0].toUpperCase():cap(m)}</text>`).join('');
+  g+=names.map(([m],i)=>`<text x="${x(i)}" y="${H-6}" text-anchor="middle">${bw<30?m[0].toUpperCase():cap(m)}</text>`).join('');
   if(bars)g+=bars.v.map((v,i)=>{if(!v)return'';const w=Math.min(24,bw-4),a=y(Math.max(v,0)),b=y(Math.min(v,0)),h=Math.max(b-a,1),r=Math.min(4,h,w/2),X=x(i)-w/2;
     const d=v>0?`M${X} ${b}V${a+r}Q${X} ${a} ${X+r} ${a}H${X+w-r}Q${X+w} ${a} ${X+w} ${a+r}V${b}Z`:`M${X} ${a}V${b-r}Q${X} ${b} ${X+r} ${b}H${X+w-r}Q${X+w} ${b} ${X+w} ${b-r}V${a}Z`;
     return `<path d="${d}" fill="${bars.c(i,v)}"/>`}).join('');
@@ -213,9 +215,9 @@ function plot(id,{lines=[],bars=null,refs=null,tip}){
     if(!l.d&&p.length)g+=`<circle cx="${p.at(-1)[0]}" cy="${p.at(-1)[1]}" r="4.5" fill="${l.c}" stroke="var(--sheet)" stroke-width="2"/>`}
   el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t('{title}: the values are in the table at the bottom',{title:el.parentElement.querySelector('figcaption').textContent}))}">${g}<line class="cr" y1="${T}" y2="${H-B}" stroke="var(--ink)" stroke-width="1" visibility="hidden"/></svg>`;
   const svg=el.firstChild,cr=svg.querySelector('.cr'),fig=el.parentElement;let tp=null;
-  svg.onpointermove=svg.onpointerdown=e=>{const b=svg.getBoundingClientRect(),i=Math.max(0,Math.min(11,Math.floor(((e.clientX-b.left)/b.width*W-L)/bw)));
+  svg.onpointermove=svg.onpointerdown=e=>{const b=svg.getBoundingClientRect(),i=Math.max(0,Math.min(N-1,Math.floor(((e.clientX-b.left)/b.width*W-L)/bw)));
     if(!tp){tp=document.createElement('div');tp.className='tip';fig.append(tp)}
-    tp.innerHTML=`<b>${cap(MONTHS[i])}</b><br>${tip(i)}`;cr.setAttribute('x1',x(i));cr.setAttribute('x2',x(i));cr.setAttribute('visibility','visible');
+    tp.innerHTML=`<b>${cap(names[i][1])}</b><br>${tip(i)}`;cr.setAttribute('x1',x(i));cr.setAttribute('x2',x(i));cr.setAttribute('visibility','visible');
     const px=x(i)/W*b.width+14,f=fig.clientWidth;tp.style.top=el.offsetTop+'px';tp.style.left=Math.max(4,Math.min(f-tp.offsetWidth-4,px>f/2?px-tp.offsetWidth-10:px+10))+'px'};
   svg.onpointerleave=()=>{tp?.remove();tp=null;cr.setAttribute('visibility','hidden')};
 }
@@ -249,7 +251,7 @@ function form({title,intro='',fields,ok=t('Save'),save,del,delText=t('Delete')})
     if(f.t==='check')return `<label class="check"><input type="checkbox" name="${f.k}" ${f.v?'checked':''}><span>${f.l}${h}</span></label>`;
     if(f.t==='opts'||f.t==='months')return `<div class="f" role="group" aria-label="${esc(f.l)}"><div class="l">${f.l}</div><div class="opts">${f.o.map(([v,n])=>`<label><input type="${f.t==='months'?'checkbox':'radio'}" name="${f.k}" value="${esc(v)}" ${(f.t==='months'?f.v.includes(v):f.v===v)?'checked':''}><span>${esc(n)}</span></label>`).join('')}</div>${h}</div>`;
     if(f.t==='select')return `<div class="f"><label for="${id}">${f.l}</label><select id="${id}" name="${f.k}">${f.o.map(([v,n])=>`<option value="${esc(v)}" ${f.v===v?'selected':''}>${esc(n)}</option>`).join('')}</select>${h}</div>`;
-    return `<div class="f"><label for="${id}">${f.l}</label><input id="${id}" name="${f.k}" type="${{date:'date',number:'number',password:'password'}[f.t]||'text'}" ${f.t==='number'?`inputmode="decimal" step="any"`:''} ${f.t==='date'?`min="${S.start}-01" max="${S.today}"`:''} ${f.list?`list="${f.list}"`:''} autocomplete="${f.ac||(f.t==='password'?'new-password':'off')}" maxlength="120" value="${esc(f.v??'')}">${h}</div>`;
+    return `<div class="f"><label for="${id}">${f.l}</label><input id="${id}" name="${f.k}" type="${{date:'date',number:'number',password:'password'}[f.t]||'text'}" ${f.t==='number'?`inputmode="decimal" step="any"`:''} ${f.t==='date'?`min="${f.min??S.start+'-01'}" max="${f.max??S.today}"`:''} ${f.list?`list="${f.list}"`:''} autocomplete="${f.ac||(f.t==='password'?'new-password':'off')}" maxlength="120" value="${esc(f.v??'')}">${h}</div>`;
   };
   D.innerHTML=`<form method="dialog" novalidate><h2 id="dt">${title}</h2>${intro?`<p class="mut" style="margin:-8px 0 0">${intro}</p>`:''}${fields.map(F).join('')}<div class="err" role="alert"></div><div class="foot"><button type="button" data-x>${t('Cancel')}</button>${del?`<button type="button" class="danger" data-del>${delText}</button>`:''}<button type="submit" class="main">${ok}</button></div></form>`;
   const fm=D.firstChild,err=fm.querySelector('.err'),go=fm.querySelector('.main');
@@ -340,7 +342,7 @@ function meForm(){
   form({title:S.email?t('Email and password'):t('Add your email'),intro:S.email?'':t('It is used to get back in if you forget the password.'),fields:[{k:'email',l:t('Email'),t:'text',v:S.email},...(S.email?[{k:'password',l:t('New password'),t:'password',hint:t('Leave empty to keep the current one.')}]:[]),{k:'current',l:t('Current password'),t:'password',ac:'current-password'}],
    save:async o=>{await api('/api/me','PUT',o);return o.password?t('Saved: the other devices will have to sign in again'):t('Saved')}});
 }
-function logout(){form({title:t('Sign out'),fields:[{k:'everywhere',l:t('On all my devices'),t:'check',v:false}],ok:t('Sign out'),save:async o=>{await api('/api/logout','POST',o);asked=false;year=mon=null;fcat=acat=''}})}
+function logout(){form({title:t('Sign out'),fields:[{k:'everywhere',l:t('On all my devices'),t:'check',v:false}],ok:t('Sign out'),save:async o=>{await api('/api/logout','POST',o);Wealth.forget();asked=false;year=mon=null;fcat=acat=''}})}
 async function user(i,method){try{await api('/api/users/'+i,method);await load();toast(method==='PUT'?t('Now they can sign in'):t('Removed'))}catch(e){alertBox(e.message)}}
 async function mailTest(){toast(t('Sending…'));try{await api('/api/admin/mail-test','POST',{lang:LANG});toast(t('Sent to {email}',{email:S.email}))}catch(e){alertBox(e.message)}}
 function mailForm(){const m=Admin?.host?Admin:{host:'smtp.gmail.com',port:587,user:'',from:''};
@@ -352,7 +354,7 @@ function mailForm(){const m=Admin?.host?Admin:{host:'smtp.gmail.com',port:587,us
 function noMail(){form({title:t('Remove the email settings?'),intro:t('Whoever forgets the password will need a code created on the server.'),fields:[],ok:t('Remove'),save:async()=>{await api('/api/admin/mail','DELETE');Admin=null;return t('Removed')}})}
 async function setAdmin(el){try{await api('/api/admin/users/'+el.dataset.admin,'PUT',{admin:el.checked});await load();toast(t('Saved'))}catch(e){el.checked=!el.checked;alertBox(e.message)}}
 function balanceForm(){form({title:t('Write off the difference'),intro:t('{a} will be added to or taken from the starting savings, so that the accounts reconcile again. Do it only after looking for a forgotten movement.',{a:eur(S.balance.check)}),fields:[],ok:t('Write off'),save:async()=>{await api('/api/settings','PUT',{balance_now:true});return t('The accounts reconcile')}})}
-function resetForm(){form({title:t('Delete everything and start over?'),intro:t('Budgets, movements and accounts are deleted and the setup starts again. A safety copy is kept in the backup folder on the server.'),fields:[{k:'sure',l:t('I want to delete everything'),t:'check',v:false}],ok:t('Delete everything'),save:async o=>{if(!o.sure)throw new Error(t('Tick the box to confirm.'));await api('/api/reset','POST',{confirm:true});Setup.clear();view='today';year=mon=null;fcat=acat='';}})}
+function resetForm(){form({title:t('Delete everything and start over?'),intro:t('Budgets, movements and accounts are deleted and the setup starts again. The items of Wealth stay. A safety copy is kept in the backup folder on the server.'),fields:[{k:'sure',l:t('I want to delete everything'),t:'check',v:false}],ok:t('Delete everything'),save:async o=>{if(!o.sure)throw new Error(t('Tick the box to confirm.'));await api('/api/reset','POST',{confirm:true});Setup.clear();view='today';year=mon=null;fcat=acat='';}})}
 function restoreFile(){
   const i=document.createElement('input');i.type='file';i.accept='.db';
   i.onchange=()=>{const f=i.files[0];if(!f)return;
@@ -369,6 +371,7 @@ function goBack(){
   if(!S)return false;
   if(S.empty){const b=document.querySelector('[data-nav="-1"]');b?.click();return !!b}
   if(view==='today')return false;
+  if(view==='accounts'&&Wealth.on){Wealth.on=false;render();scrollTo(0,0);return true}
   view=view==='admin'?'budget':'today';render();scrollTo(0,0);return true;
 }
 
@@ -376,10 +379,11 @@ function goBack(){
 const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm,moves:moneyForm};
 const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mail:mailForm,nomail:noMail,mailtest:mailTest,balance:balanceForm,reset:resetForm};
 $('nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;render();scrollTo(0,0)}};
-$('add').onclick=()=>view==='accounts'?accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
+$('add').onclick=()=>view==='accounts'?Wealth.on?Wealth.form():accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
 $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
   if(!S)return;
-  if(d.act)ACTS[d.act]();
+  if(d.w)Wealth.click(d);
+  else if(d.act)ACTS[d.act]();
   else if(d.approve)user(d.approve,'PUT');
   else if(d.refuse)user(d.refuse,'DELETE');
   else if(S.empty)Setup.click(b);
@@ -396,7 +400,7 @@ $('view').onkeydown=e=>{if(S?.empty&&e.key==='Enter'&&e.target.tagName==='INPUT'
 $('view').onchange=e=>{if(!S||S.empty)return;if(e.target.dataset.admin){setAdmin(e.target);return}const v=e.target.value;switch(e.target.id){
   case'fmon':mon=v;break;case'fcat':fcat=v;break;case'acat':acat=v;break;case'fyear':year=+v;mon=null;load();return;default:return}render()};
 $('dlg').addEventListener('click',e=>{if(e.target===$('dlg'))$('dlg').close()});
-let rw=innerWidth;addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWidth;if(S&&!S.empty&&view==='trends')charts()}});
+let rw=innerWidth;addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWidth;if(S&&!S.empty){if(view==='trends')charts();if(view==='accounts')Wealth.chart()}}});
 const refresh=()=>{if(!S||S.empty||document.hidden||$('dlg').open||['SELECT','INPUT'].includes(document.activeElement?.tagName)||document.querySelector('.tip'))return;load()};
 setInterval(refresh,30000);document.addEventListener('visibilitychange',refresh);
 locale();load();

@@ -2,7 +2,14 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.6.1 — 2027-01-01
+## v2.7.0 — 2027-01-01
+- Wealth, in *Accounts*: house, mortgage, savings deposits, investments, pension funds and other items, next to the accounts of the budget
+- Three views: shared, personal and combined, where what is shared counts in equal parts (50% for two people)
+- Personal items reach only their owner: they are left out of the pages, the exports and the copies downloaded by the others
+- A mortgage or loan goes down by itself every month, with its last instalment and the interest still to be paid
+- Month by month history, and what made it change
+
+## v2.6.1 — 2027-01-01 (`2.6.1`)
 Security fixes: updating is recommended.
 - Restoring a copy reads its values one by one: a file changed on purpose can no longer let anyone in as somebody else, nor break the ledger
 - Requests with an impossible length are refused instead of filling up the memory

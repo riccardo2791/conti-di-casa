@@ -61,6 +61,8 @@ class Ledger(unittest.TestCase):
             S.wipe(c)
             c.execute("DELETE FROM users")
             c.execute("DELETE FROM server")
+            c.execute("DELETE FROM wealth")
+            c.execute("DELETE FROM wealth_months")
         U.FAILED.clear()
         self.cookie = None
         self.ok("/api/setup", "POST", PLAN)
@@ -605,15 +607,123 @@ class Ledger(unittest.TestCase):
         self.assertEqual(sum("Too many" in e for e in errors), 10)
 
 
+    HOUSE = {"kind": "home", "name": "House", "shared": True, "amount": 25000000, "date": "2030-01-10"}
+    LOAN = {"kind": "mortgage", "name": "Mortgage", "shared": True, "amount": 17000000, "rate": 2.85, "payment": 98481, "day": 20, "date": "2030-01-10"}
+    FUND = {"kind": "pension", "name": "Secret fund", "shared": False, "amount": 2000000, "date": "2030-01-10"}
+
+    def wealth(self, auth=None):
+        return self.ok("/api/wealth", auth=auth)
+
+    def test_wealth_views(self):
+        self.ok("/api/people", "POST", {"name": "Luca", "salary": 1})
+        for x in (self.HOUSE, self.LOAN, self.FUND, {**self.FUND, "kind": "deposit", "name": "Locked", "until": "2031-01-01", "emergency": True}):
+            self.ok("/api/wealth", "POST", x)
+        w = self.wealth()
+        money = self.state()["balance"]["money"]
+        self.assertEqual(w["share"], 50)
+        self.assertEqual(w["shared"]["net"], money + 8000000)
+        self.assertEqual(w["shared"]["groups"]["home"], 8000000)
+        self.assertEqual((w["mine"]["net"], w["mine"]["groups"]["locked"], w["mine"]["emergency"]), (4000000, 4000000, 2000000))
+        self.assertEqual((w["both"]["net"], w["both"]["own"], w["both"]["part"]), (4000000 + (money + 8000000) // 2, 4000000, (money + 8000000) // 2))
+        self.assertEqual([r["name"] for r in w["shared"]["rows"]], ["Bank", "Card", "House", "Mortgage"])
+        self.assertIsNone(w["shared"]["change"])
+
+    def test_wealth_of_others_stays_hidden(self):
+        luca, other = self.add_luca(), {"auth": "Luca:secret-luca"}
+        i = self.ok("/api/wealth", "POST", self.FUND)["id"]
+        common = self.ok("/api/wealth", "POST", self.HOUSE)["id"]
+        self.ok(f"/api/admin/users/{luca}", "PUT", {"admin": True})       # not even for an administrator
+        for path in ("/api/wealth", "/api/state", "/api/backup", "/api/export.xlsx"):
+            data = self.call(path, **other)[1]
+            self.assertNotIn(b"Secret fund", data if isinstance(data, bytes) else json.dumps(data).encode(), path)
+        self.assertEqual(self.wealth(**other)["mine"]["rows"], [])
+        self.assertEqual(self.wealth(**other)["mine"]["net"], 0)
+        for method, path, body in (("PUT", f"/api/wealth/{i}", self.FUND), ("DELETE", f"/api/wealth/{i}", None), ("DELETE", f"/api/wealth/{i}/2030-01-10", None)):
+            self.assertEqual(self.call(path, method, body, **other)[0], 400)
+            self.assertEqual(self.call(path, method, body, Cookie="x=1")[0], 401)
+        self.assertEqual(self.call("/api/wealth", Cookie="x=1")[0], 401)
+        self.assertEqual(self.wealth()["mine"]["net"], 2000000)
+        self.assertIn(b"Secret fund", self.call("/api/backup")[1])        # in one's own copy it is there
+        self.ok(f"/api/wealth/{common}", "PUT", {**self.HOUSE, "amount": 26000000}, **other)      # what is shared can be changed by both
+        self.assertEqual(self.wealth()["shared"]["groups"]["home"], 26000000)
+
+    def test_restore_and_personal_wealth(self):
+        self.add_luca()
+        other = {"auth": "Luca:secret-luca"}
+        self.ok("/api/wealth", "POST", self.FUND)
+        self.ok("/api/wealth", "POST", {**self.FUND, "name": "Of Luca", "amount": 7}, **other)
+        self.ok("/api/wealth", "POST", self.LOAN)
+        of_luca = self.call("/api/backup", **other)[1]
+        self.ok("/api/wealth", "POST", self.HOUSE)
+        self.ok("/api/restore?replace=1", "POST", of_luca)                # Anna restores the copy of Luca
+        w = self.wealth()
+        self.assertEqual([r["name"] for r in w["mine"]["rows"]], ["Secret fund"])
+        self.assertEqual([r["name"] for r in w["shared"]["rows"]], ["Bank", "Card", "Mortgage"])
+        self.assertEqual([r["name"] for r in self.wealth(**other)["mine"]["rows"]], ["Of Luca"])
+        copy = self.tampered("UPDATE wealth SET owner=(SELECT id FROM users WHERE name='Luca'), name='Planted' WHERE owner IS NOT NULL")
+        self.ok("/api/restore?replace=1", "POST", copy)                   # nobody can write among the things of somebody else
+        self.assertEqual([r["name"] for r in self.wealth(**other)["mine"]["rows"]], ["Of Luca"])
+        for q in ("UPDATE wealth_values SET amount='x'", "UPDATE wealth SET kind='x'", "DELETE FROM wealth_values", "UPDATE wealth SET day=NULL", "UPDATE wealth_values SET date='2199-01-01'"):
+            self.assertEqual(self.call("/api/restore?replace=1", "POST", self.tampered(q))[0], 400, q)
+        f = Path(tempfile.mkdtemp()) / "full.db"                          # a daily copy on a new server brings everything back to its owner
+        S.backup(f)
+        with S.DB() as c:
+            S.wipe(c)
+            c.execute("DELETE FROM users")
+        self.assertEqual(self.guest("/api/restore", f.read_bytes())[0], 200)
+        self.assertEqual([r["name"] for r in self.wealth(**other)["mine"]["rows"]], ["Of Luca"])
+        self.assertEqual([r["name"] for r in self.wealth(auth="Anna:secret-anna")["mine"]["rows"]], ["Secret fund"])
+
+    def test_mortgage(self):
+        i = self.ok("/api/wealth", "POST", self.LOAN)["id"]
+        row = lambda: next(r for r in self.wealth()["shared"]["rows"] if r.get("id") == i)
+        self.assertEqual(row()["amount"], -17000000)
+        self.assertEqual(row()["plan"]["next"], {"date": "2030-01-20", "interest": 40375, "capital": 58106})
+        self.assertEqual((row()["plan"]["left"], row()["plan"]["end"]), (223, "2048-07-20"))
+        type(self).day = dt.date(2030, 2, 20)
+        self.assertEqual(row()["amount"], -(17000000 - 58106 - 58244))
+        self.ok(f"/api/wealth/{i}", "PUT", {**self.LOAN, "name": "Loan", "amount": -row()["amount"], "date": "2030-02-20"})
+        self.assertEqual((row()["name"], len(row()["values"])), ("Loan", 1))                 # a new name does not add a value
+        self.ok(f"/api/wealth/{i}", "PUT", {**self.LOAN, "amount": 10000000, "date": "2030-02-20"})     # paid off in part
+        self.assertEqual((row()["amount"], len(row()["values"])), (-10000000, 2))
+        self.ok(f"/api/wealth/{i}/2030-02-20", "DELETE")
+        self.assertEqual(self.call(f"/api/wealth/{i}/2030-01-10", "DELETE")[0], 400)
+        type(self).day = dt.date(2049, 1, 1)
+        self.assertEqual((row()["amount"], row()["plan"]), (0, None))
+
+    def test_wealth_history(self):
+        i = self.ok("/api/wealth", "POST", self.HOUSE)["id"]
+        money = self.state()["balance"]["money"]
+        self.wealth()
+        type(self).day = dt.date(2030, 3, 5)
+        self.ok(f"/api/wealth/{i}", "PUT", {**self.HOUSE, "amount": 25500000, "date": "2030-03-01"})
+        self.ok("/api/wealth", "POST", {**self.HOUSE, "kind": "other", "name": "Car", "amount": 900000, "date": "2030-03-02"})
+        w, now = self.wealth()["shared"], self.state()["balance"]["money"]
+        self.assertEqual([h["month"] for h in w["history"]], ["2030-01", "2030-02", "2030-03"])
+        self.assertEqual([h["amount"] for h in w["history"]], [money + 25000000, money + 25000000, now + 26400000])
+        self.assertEqual(w["change"]["amount"], sum(x["amount"] for x in w["change"]["why"]))
+        self.assertEqual({(x["what"], x.get("name")): x["amount"] for x in w["change"]["why"]},
+                         {("item", "House"): 500000, ("new", "Car"): 900000})
+
+    def test_wealth_input(self):
+        for bad in ({"kind": "x"}, {"amount": -1}, {"amount": "5"}, {"date": "2031-01-01"}, {"date": "0001-01-01"}, {"name": " "}, {"rate": 51}, {"rate": "2"},
+                    {"payment": 40375}, {"day": None}, {"day": 32}, {"shared": 1}):
+            self.assertEqual(self.call("/api/wealth", "POST", {**self.LOAN, **bad})[0], 400, bad)
+        self.assertEqual(len(self.wealth()["shared"]["rows"]), 2)
+        self.ok("/api/wealth", "POST", self.HOUSE)
+        self.ok("/api/reset", "POST", {"confirm": True})
+        self.assertEqual(self.wealth()["shared"]["net"], 25000000)        # starting the budget over leaves the wealth alone
+
+
 class Translations(unittest.TestCase):
     def test_every_text_is_translated(self):
         js = (APP / "static" / "i18n.js").read_text()
         known = {json.loads(k) for k in re.findall(r'^("(?:[^"\\]|\\.)*"):', js, re.M)}
         used = set()
-        for f in ("app.js", "setup.js", "login.js"):
+        for f in ("app.js", "setup.js", "login.js", "wealth.js"):
             s = (APP / "static" / f).read_text()
             used |= {m.replace("\\'", "'") for m in re.findall(r"(?<![\w$.])t\('((?:[^'\\]|\\.)*)'", s)}
-        py = (APP / "server.py").read_text() + (APP / "users.py").read_text()
+        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + (APP / "wealth.py").read_text()
         used |= set(re.findall(r'(?:UserError|self\.fail)\((?:\d+, )?"([^"]+)"', py)) | set(re.findall(r'(?:v_int|v_cents|v_text)\([^\n]*?, "([A-Z][^"]+)"', py))
         self.assertEqual(sorted(used - known), [])
 

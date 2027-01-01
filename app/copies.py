@@ -8,7 +8,7 @@ import math
 import re
 import sqlite3
 
-from users import UserError
+from wealth import KINDS as WEALTH
 
 MONTH = re.compile(r"(19[7-9]\d|20\d\d|21\d\d)-(0[1-9]|1[0-2])", re.ASCII)
 KINDS = {"account": "account", "credit": "credit", "debt": "debt", "conto": "account", "credito": "credit", "debito": "debt"}
@@ -105,6 +105,9 @@ def read(path):
             if t in made:
                 names = list(columns(src, t))
                 found[t] = names, src.execute(f"SELECT * FROM {t}").fetchall()
+        if {"wealth", "wealth_values", "wealth_months"} <= set(made):
+            src.row_factory = sqlite3.Row
+            found["wealth"] = [[dict(r) for r in src.execute(f"SELECT * FROM {t}")] for t in ("wealth", "wealth_values", "wealth_months")]
         return found
     finally:
         src.close()
@@ -137,3 +140,40 @@ def write(con, found, accounts):
             need(status == "new" or email and password or status == "active" and password)
             con.execute("INSERT INTO users(name,email,password,status,created,admin) VALUES(?,?,?,?,?,?)",
                         (text(r.get("name"), 40), email, password, status, value("users", "created", "REAL", r.get("created")), int(r.get("admin") == 1)))
+
+
+def write_wealth(con, found, me, today):
+    """Takes the shared items and, of the personal ones, only those of the account that is restoring the copy.
+
+    What the others keep for themselves is neither read nor touched. An empty server (me = None) takes everything back.
+    """
+    if "wealth" not in found:
+        return                                             # a copy made before v2.7 says nothing about it
+    rows, values, totals = found["wealth"]
+    names = {}
+    if "users" in found:
+        cols, people = found["users"]
+        names = {r["id"]: str(r["name"]).lower() for r in (dict(zip(cols, p)) for p in people)}
+    here = {r["name"].lower(): r["id"] for r in con.execute("SELECT id,name FROM users")} if me is None else {me["name"].lower(): me["id"]}
+    take = [(r, r["owner"] and here.get(names.get(r["owner"]))) for r in rows]
+    take = [(r, owner) for r, owner in take if r["owner"] is None or owner]
+    con.execute("DELETE FROM wealth WHERE owner IS NULL")
+    if me and any(owner for _, owner in take):
+        con.execute("DELETE FROM wealth WHERE owner=?", (me["id"],))
+    con.execute("DELETE FROM wealth_months")
+    new = {}
+    for r, owner in take:
+        need(r["kind"] in WEALTH and (r["day"] is None or isinstance(r["day"], int) and 1 <= r["day"] <= 31))
+        new[r["id"]] = con.execute("INSERT INTO wealth(owner,name,kind,day,until,emergency,note,pos) VALUES(?,?,?,?,?,?,?,?)",
+                                   (owner, text(r["name"], 80), r["kind"], r["day"], None if r["until"] is None else date(r["until"]),
+                                    int(r["emergency"] == 1), text(r["note"] or ""), value("wealth", "pos", "INTEGER", r["pos"]))).lastrowid
+    full = {}
+    for v in values:
+        if v["item"] in new:
+            amount, rate, payment = (value("wealth_values", k, t, v[k]) for k, t in (("amount", "INTEGER"), ("rate", "REAL"), ("payment", "INTEGER")))
+            need(amount is not None and amount >= 0 and 0 <= rate <= 50 and payment >= 0 and date(v["date"]) <= today.isoformat())
+            con.execute("INSERT INTO wealth_values VALUES(?,?,?,?,?)", (new[v["item"]], date(v["date"]), amount, rate, payment))
+            full[v["item"]] = full.get(v["item"]) or bool(payment)
+    need(set(full) == set(new) and all(r["day"] or not full[r["id"]] for r, _ in take))      # every item has a value, and its day if it has instalments
+    for m in totals:
+        con.execute("INSERT INTO wealth_months VALUES(?,?)", (month(m["month"]), value("wealth_months", "accounts", "INTEGER", m["accounts"])))

@@ -45,6 +45,12 @@ Until the setup is complete, anyone who reaches the page can carry it out: do it
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional. Email settings, for those who prefer variables to the Administration page. What is written in the app comes first |
 | `HOSTS` | Optional. Other host names, separated by commas, that the app may be opened with before the first account exists |
 
+## Wealth
+
+*Accounts > Wealth* adds up what you own and takes away what you owe: house and mortgage, savings deposits, investments, pension funds, and the accounts of the budget, which are already there. Values are written by hand, each with its date; a mortgage goes down by itself every month.
+
+Every item is **shared** or **personal**. The *Combined* view adds your part of what is shared, in equal parts among the people of the budget (50% for two). Personal items are sent only to their owner: not to the other accounts, not to administrators, and not in the copies the others download. Whoever manages the server can still read the database file and the daily copies, and can create a password code for any account.
+
 ## Access and security
 
 Everyone has an account with a name, an email and a password. The setup creates the first one; the other people of the budget choose email and password at their first sign-in, and anyone can ask for an account from the sign-in page. In both cases **someone who is already in has to confirm them**, from *Today* or *Budget*.
@@ -126,6 +132,7 @@ python -m unittest discover -s tests
 app/server.py     HTTP server, API, database
 app/ledger.py     all the maths
 app/export.py     Excel export
+app/wealth.py     shared and personal wealth
 app/copies.py     reading a downloaded copy
 app/xlsx.py       minimal .xlsx writer
 app/users.py      accounts, sessions, forgotten passwords
