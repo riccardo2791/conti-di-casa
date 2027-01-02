@@ -78,7 +78,7 @@ function render(){
   $('date').textContent=dlong(S.real_today);
   $('nav').setAttribute('aria-label',t('Sections'));
   document.querySelectorAll('#nav button').forEach(b=>{b.querySelector('span').textContent=names[b.dataset.v];b.dataset.v===(view==='admin'?'budget':view)?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current')});
-  $('add').textContent=view==='accounts'?Wealth.on?Wealth.addLabel():t('Add account'):view==='movements'?ADD()[seg]:t('Add expense');
+  $('add').textContent=view==='accounts'?Wealth.on?t('Add item'):t('Add account'):view==='movements'?ADD()[seg]:t('Add expense');
   $('notes').innerHTML=[...new Set(S.notes.map(n=>n.note))].slice(0,150).map(n=>`<option value="${esc(n)}">`).join('');
   $('view').innerHTML=VIEWS[view]();
   if(view==='trends')charts();
@@ -125,7 +125,6 @@ movements(){
   if(seg==='extras')h+=`<p class="small mut">${t('Costs outside the budget, paid with the savings, and extra income such as interest.')}</p>`;
   if(seg==='transfers')h+=`<p class="small mut">${t('They move leftovers from one category to another, without changing the monthly budgets.')}</p>`;
   if(seg==='moves')h+=`<p class="small mut">${t('Withdrawals, top-ups and other moves between your accounts: they are neither income nor expenses.')}</p>`;
-  if(seg==='moves'&&S.recurring.length)h+=`<h2>${t('They repeat by themselves')}</h2><div class="sheet">${S.recurring.map(r=>`<button class="row" data-rec="${r.id}"><b>${esc(r.note||t('{a} to {b}',{a:box(r.src)?.name,b:box(r.dst)?.name}))}</b><span class="amt">${eur(r.amount)}</span><span class="sub"><span>${EVERY().find(([k])=>+k===r.every)?.[1]??t('Every {n} months',{n:r.every})}</span><span>${t('Next on {date}',{date:dshort(r.next)})}</span></span></button>`).join('')}</div><h2>${t('Done')}</h2>`;
   if(!L.length)return h+`<div class="sheet pad" style="margin-top:12px">${t('Nothing here yet. Use the button below to add.')}</div>`;
   h+=`<div class="sheet" style="margin-top:12px"><div class="row sum"><span>${L.length===1?t('1 movement'):t('{n} movements',{n:L.length})}</span><span class="amt">${eur(sum(L.map(x=>x.amount)))}</span></div></div>`;
   let last='';const G=[];
@@ -188,7 +187,6 @@ admin(){
   <div class="sheet">${!Admin?`<div class="pad mut">${t('Loading…')}</div>`:on?`<div class="row"><span>${t('Mail server')}</span><span class="amt">${esc(m.host)}</span></div><div class="row"><span>${t('Port')}</span><span class="amt">${m.port}</span></div>${m.user?`<div class="row"><span>${t('User')}</span><span class="amt">${esc(m.user)}</span></div>`:''}<div class="row"><span>${t('Sender')}</span><span class="amt">${esc(m.from||m.user)}</span></div><div class="row"><span>${t('Password')}</span><span class="amt">${m.has_password?t('Set'):t('None')}</span></div>`:`<div class="pad">${t('Not set up yet.')}</div>`}</div>
   ${m.source==='server'?`<p class="small mut">${t('These come from the variables of the server. What you write here takes their place.')}</p>`:''}
   <div class="acts"><button class="${on?'':'main'}" data-act="mail">${on?t('Change'):t('Set up emails')}</button>${on?`<button data-act="mailtest">${t('Send me a test email')}</button>`:''}${m.source==='app'?`<button class="danger" data-act="nomail">${t('Remove')}</button>`:''}</div>
-  <h2>${t('Prices of securities')}</h2><div class="sheet"><label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-online ${S.online?'checked':''}><b>${t('Get them from the internet')}</b></label></div><p class="small mut">${t('The server asks Yahoo Finance, an unofficial source that may stop working. Only the codes of the securities are sent, never amounts or names.')}</p>
   <h2>${t('Administrators')}</h2><p class="small mut">${t('Only they see this page.')}</p>
   <div class="sheet">${act.map(u=>`<label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-admin="${u.id}" ${u.admin?'checked':''}><b>${esc(u.name)}</b>${u.name===S.me?`<span class="tag">${t('It is you')}</span>`:''}</label>`).join('')}</div>`;
 }};
@@ -203,12 +201,12 @@ function table(){
 
 /* ---------------------------------------------------------------- charts */
 function ticks(lo,hi){const raw=(hi-lo)/4||1,p=10**Math.floor(Math.log10(raw)),s=[1,2,2.5,5,10].map(k=>k*p).find(k=>k>=raw),o=[];for(let v=Math.floor(lo/s)*s;v<hi+s*.999;v+=s)o.push(v);return o}
-function plot(id,{lines=[],bars=null,refs=null,tip,names=M3.map((m,i)=>[m,MONTHS[i]]),raw=false}){
+function plot(id,{lines=[],bars=null,refs=null,tip,names=M3.map((m,i)=>[m,MONTHS[i]])}){
   const el=$(id),W=Math.max(300,el.clientWidth),H=W<500?210:250,P=8,T=10,B=24,N=names.length;
   const all=[0,...lines.flatMap(l=>l.v),...(bars?bars.v:[]),...(refs||[])].filter(v=>v!=null),tk=ticks(Math.min(...all),Math.max(...all,100)),lo=tk[0],hi=tk.at(-1),L=Math.max(54,Math.max(...tk.map(v=>nf0.format(v/100).length))*7+10);
   const bw=(W-L-P)/N,x=i=>L+bw*(i+.5),y=v=>T+(H-T-B)*(1-(v-lo)/(hi-lo));
   let g=tk.map(v=>`<line x1="${L}" x2="${W-P}" y1="${y(v)}" y2="${y(v)}" stroke="var(--rule)" stroke-width="${v===0?1.6:.8}"/><text x="${L-7}" y="${y(v)+4}" text-anchor="end">${nf0.format(v/100)}</text>`).join('');
-  g+=names.map(([m],i)=>`<text x="${x(i)}" y="${H-6}" text-anchor="middle">${bw<30&&!raw?m.charAt(0).toUpperCase():cap(m)}</text>`).join('');
+  g+=names.map(([m],i)=>`<text x="${x(i)}" y="${H-6}" text-anchor="middle">${bw<30?m[0].toUpperCase():cap(m)}</text>`).join('');
   if(bars)g+=bars.v.map((v,i)=>{if(!v)return'';const w=Math.min(24,bw-4),a=y(Math.max(v,0)),b=y(Math.min(v,0)),h=Math.max(b-a,1),r=Math.min(4,h,w/2),X=x(i)-w/2;
     const d=v>0?`M${X} ${b}V${a+r}Q${X} ${a} ${X+r} ${a}H${X+w-r}Q${X+w} ${a} ${X+w} ${a+r}V${b}Z`:`M${X} ${a}V${b-r}Q${X} ${b} ${X+r} ${b}H${X+w-r}Q${X+w} ${b} ${X+w} ${b-r}V${a}Z`;
     return `<path d="${d}" fill="${bars.c(i,v)}"/>`}).join('');
@@ -253,7 +251,7 @@ function form({title,intro='',fields,ok=t('Save'),save,del,delText=t('Delete')})
     if(f.t==='check')return `<label class="check"><input type="checkbox" name="${f.k}" ${f.v?'checked':''}><span>${f.l}${h}</span></label>`;
     if(f.t==='opts'||f.t==='months')return `<div class="f" role="group" aria-label="${esc(f.l)}"><div class="l">${f.l}</div><div class="opts">${f.o.map(([v,n])=>`<label><input type="${f.t==='months'?'checkbox':'radio'}" name="${f.k}" value="${esc(v)}" ${(f.t==='months'?f.v.includes(v):f.v===v)?'checked':''}><span>${esc(n)}</span></label>`).join('')}</div>${h}</div>`;
     if(f.t==='select')return `<div class="f"><label for="${id}">${f.l}</label><select id="${id}" name="${f.k}">${f.o.map(([v,n])=>`<option value="${esc(v)}" ${f.v===v?'selected':''}>${esc(n)}</option>`).join('')}</select>${h}</div>`;
-    return `<div class="f"><label for="${id}">${f.l}</label><input id="${id}" name="${f.k}" type="${{date:'date',time:'time',number:'number',password:'password'}[f.t]||'text'}" ${f.mode?`inputmode="${f.mode}"`:''} ${f.t==='number'?`inputmode="decimal" step="any"`:''} ${f.t==='date'?`min="${f.min??S.start+'-01'}" max="${f.max??S.today}"`:''} ${f.list?`list="${f.list}"`:''} autocomplete="${f.ac||(f.t==='password'?'new-password':'off')}" maxlength="120" value="${esc(f.v??'')}">${h}</div>`;
+    return `<div class="f"><label for="${id}">${f.l}</label><input id="${id}" name="${f.k}" type="${{date:'date',number:'number',password:'password'}[f.t]||'text'}" ${f.t==='number'?`inputmode="decimal" step="any"`:''} ${f.t==='date'?`min="${f.min??S.start+'-01'}" max="${f.max??S.today}"`:''} ${f.list?`list="${f.list}"`:''} autocomplete="${f.ac||(f.t==='password'?'new-password':'off')}" maxlength="120" value="${esc(f.v??'')}">${h}</div>`;
   };
   D.innerHTML=`<form method="dialog" novalidate><h2 id="dt">${title}</h2>${intro?`<p class="mut" style="margin:-8px 0 0">${intro}</p>`:''}${fields.map(F).join('')}<div class="err" role="alert"></div><div class="foot"><button type="button" data-x>${t('Cancel')}</button>${del?`<button type="button" class="danger" data-del>${delText}</button>`:''}<button type="submit" class="main">${ok}</button></div></form>`;
   const fm=D.firstChild,err=fm.querySelector('.err'),go=fm.querySelector('.main');
@@ -311,18 +309,10 @@ function moveForm(x){
   form({title:x?t('Edit transfer'):t('Move leftover'),intro:t('Moves money already set aside from one category to another. In brackets, what is left at month end.'),fields:[{k:'src',l:t('From'),t:'select',o,v:String(x?.src??S.cats[0].id)},{k:'dst',l:t('To'),t:'select',o,v:String(x?.dst??S.cats.at(-1).id)},{k:'amount',l:t('Amount'),t:'amount',v:x?.amount},{k:'note',l:t('Note (optional)'),t:'text',v:x?.note},dateField(x)],
    ok:x?t('Save'):t('Move'),save:async f=>{f.src=+f.src;f.dst=+f.dst;await send('transfers',x,f);return t('Leftover moved')},del:drop('transfers',x,t('Transfer deleted'))});
 }
-const EVERY=()=>[['0',t('Never')],['1',t('Every month')],['2',t('Every 2 months')],['3',t('Every 3 months')],['6',t('Every 6 months')],['12',t('Every year')]];
-const dshort=d=>new Intl.DateTimeFormat(LOCALE(),{day:'numeric',month:'long',year:'numeric'}).format(new Date(d+'T12:00'));
-const nextYear=()=>{const d=new Date(S.real_today+'T12:00');d.setDate(d.getDate()+365);return d.toISOString().slice(0,10)};
-function recForm(r){
-  const o=S.accounts.map(a=>[String(a.id),a.name]);
-  form({title:t('Repeated move'),intro:t('The moves already done do not change.'),fields:[{k:'src',l:t('From'),t:'select',o,v:String(r.src)},{k:'dst',l:t('To'),t:'select',o,v:String(r.dst)},{k:'amount',l:t('Amount'),t:'amount',v:r.amount},{k:'every',l:t('Repeat'),t:'select',o:EVERY().slice(1),v:String(r.every)},{k:'date',l:t('Next time'),t:'date',v:r.next,min:S.real_today,max:nextYear()},{k:'note',l:t('Note (optional)'),t:'text',v:r.note}],
-   save:async f=>{f.src=+f.src;f.dst=+f.dst;f.every=+f.every;await api('/api/recurring/'+r.id,'PUT',f);return t('Saved')},del:async()=>{await api('/api/recurring/'+r.id,'DELETE');return t('It will not repeat any more')},delText:t('Stop')});
-}
 function moneyForm(x){
   const o=S.accounts.map(a=>[String(a.id),`${a.name} (${eur(a.kind==='debt'?-a.balance:a.balance)})`]);
-  form({title:x?t('Edit move'):t('Move money'),intro:t('Withdrawals, top-ups and other moves between your accounts: they are neither income nor expenses.'),fields:[{k:'src',l:t('From'),t:'select',o,v:String(x?.src??S.accounts[0]?.id)},{k:'dst',l:t('To'),t:'select',o,v:String(x?.dst??S.accounts[1]?.id)},{k:'amount',l:t('Amount'),t:'amount',v:x?.amount},{k:'note',l:t('Note (optional)'),t:'text',v:x?.note},{...dateField(x),max:x?S.today:nextYear()},...(x?[]:[{k:'every',l:t('Repeat'),t:'select',o:EVERY(),v:'0',hint:t('It is recorded by itself on the same day, starting from the date above.')}])],
-   ok:x?t('Save'):t('Move'),save:async f=>{f.src=+f.src;f.dst=+f.dst;f.every=+f.every||0;if(f.every){await api('/api/recurring','POST',f);seg='moves';return t('From now on it repeats by itself')}await send('moves',x,f);return t('Money moved')},del:drop('moves',x,t('Move deleted'))});
+  form({title:x?t('Edit move'):t('Move money'),intro:t('Withdrawals, top-ups and other moves between your accounts: they are neither income nor expenses.'),fields:[{k:'src',l:t('From'),t:'select',o,v:String(x?.src??S.accounts[0]?.id)},{k:'dst',l:t('To'),t:'select',o,v:String(x?.dst??S.accounts[1]?.id)},{k:'amount',l:t('Amount'),t:'amount',v:x?.amount},{k:'note',l:t('Note (optional)'),t:'text',v:x?.note},dateField(x)],
+   ok:x?t('Save'):t('Move'),save:async f=>{f.src=+f.src;f.dst=+f.dst;await send('moves',x,f);return t('Money moved')},del:drop('moves',x,t('Move deleted'))});
 }
 function accForm(a){
   form({title:a?esc(a.name):t('New account'),fields:[{k:'balance',l:t('Current balance'),t:'amount',v:a?.balance,hint:a?t('Copy the real balance here: if it differs, a movement is missing. You can also write a sum, for example 150+102.'):t('You can also write a sum, for example 150+102.')},{k:'name',l:t('Name'),t:'text',v:a?.name},{k:'kind',l:t('Type'),t:'opts',o:KINDS(),v:a?.kind??'account'},{k:'note',l:t('Note (optional)'),t:'text',v:a?.note}],
@@ -335,8 +325,8 @@ function catForm(c){
    save:async o=>{await send('categories',c,o);return planned},del:c?.archived?null:drop('categories',c,r=>r==='archived'?t('Category archived'):t('Category deleted')),delText:c?.used?t('Archive'):t('Delete')});
 }
 function fixForm(f){
-  form({title:f?esc(f.name):t('New fixed cost'),fields:[{k:'amount',l:t('Amount per month'),t:'amount',v:f?.amount},fromField(),...(f?[{k:'only',l:t('Only for that month'),t:'check',v:false,hint:t('For example an insurance that costs more in July.')}]:[]),{k:'name',l:t('Name'),t:'text',v:f?.name},{k:'day',l:t('Day it is charged'),t:'number',v:f?.day??1},{k:'account',l:t('Paid from'),t:'opts',o:boxOpts(),v:String(f?.account??''),hint:t('On the day it is charged the balance goes down by itself.')},{k:'invest',l:t('It is an investment: it counts as savings'),t:'check',v:f?.invest},...(S.targets.length?[{k:'target',l:t('If it is an investment, it goes into'),t:'opts',o:[...S.targets.map(x=>[String(x.id),x.name]),['',t('No account')]],v:String(f?.target??''),hint:t('On that day the money reaches the cash of the investment account, from the next charge on.'),live:o=>o.target&&!o.account?t('Choose also the account it is paid from: otherwise the money would seem to come from nowhere.'):''}]:[])],
-   save:async o=>{o.account=o.account?+o.account:null;if('target' in o)o.target=o.invest&&o.target?+o.target:null;await send('fixed',f,o);return planned},del:drop('fixed',f,r=>r==='ended'?t('Fixed cost ended'):t('Fixed cost deleted')),delText:t('End')});
+  form({title:f?esc(f.name):t('New fixed cost'),fields:[{k:'amount',l:t('Amount per month'),t:'amount',v:f?.amount},fromField(),...(f?[{k:'only',l:t('Only for that month'),t:'check',v:false,hint:t('For example an insurance that costs more in July.')}]:[]),{k:'name',l:t('Name'),t:'text',v:f?.name},{k:'day',l:t('Day it is charged'),t:'number',v:f?.day??1},{k:'account',l:t('Paid from'),t:'opts',o:boxOpts(),v:String(f?.account??''),hint:t('On the day it is charged the balance goes down by itself.')},{k:'invest',l:t('It is an investment: it counts as savings'),t:'check',v:f?.invest}],
+   save:async o=>{o.account=o.account?+o.account:null;await send('fixed',f,o);return planned},del:drop('fixed',f,r=>r==='ended'?t('Fixed cost ended'):t('Fixed cost deleted')),delText:t('End')});
 }
 function perForm(p){const x=p?.terms||{salary:null,months:12,share:100,vouchers:0,step:0,doubles:''};
   form({title:p?esc(p.name):t('New person'),fields:[{k:'name',l:t('Name'),t:'text',v:p?.name},{k:'salary',l:t('Net monthly salary'),t:'amount',v:x.salary},fromField(),{k:'months',l:t('Salaries per year'),t:'number',v:x.months},{k:'share',l:t('Share in %'),t:'number',v:x.share},
@@ -381,7 +371,7 @@ function goBack(){
   if(!S)return false;
   if(S.empty){const b=document.querySelector('[data-nav="-1"]');b?.click();return !!b}
   if(view==='today')return false;
-  if(view==='accounts'&&Wealth.on){if(!Wealth.back())Wealth.on=false;render();scrollTo(0,0);return true}
+  if(view==='accounts'&&Wealth.on){Wealth.on=false;render();scrollTo(0,0);return true}
   view=view==='admin'?'budget':'today';render();scrollTo(0,0);return true;
 }
 
@@ -389,7 +379,7 @@ function goBack(){
 const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm,moves:moneyForm};
 const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mail:mailForm,nomail:noMail,mailtest:mailTest,balance:balanceForm,reset:resetForm};
 $('nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;render();scrollTo(0,0)}};
-$('add').onclick=()=>view==='accounts'?Wealth.on?Wealth.add():accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
+$('add').onclick=()=>view==='accounts'?Wealth.on?Wealth.form():accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
 $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
   if(!S)return;
   if(d.w)Wealth.click(d);
@@ -401,14 +391,13 @@ $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.
   else if(d.cat){acat=d.cat;view='trends';render();scrollTo(0,0)}
   else if(d.seg){seg=d.seg;render()}
   else if(d.edit)FORMS[seg](S[seg].find(x=>x.id===+d.edit));
-  else if(d.rec)recForm(S.recurring.find(r=>r.id===+d.rec));
   else if(d.acc)accForm(S.accounts.find(a=>a.id===+d.acc));
   else if(d.bcat)catForm(cat(+d.bcat));
   else if(d.fix)fixForm(S.fixed.find(f=>f.id===+d.fix));
   else if(d.per)perForm(per(+d.per))};
 $('view').oninput=e=>{if(S?.empty)Setup.input(e.target)};
 $('view').onkeydown=e=>{if(S?.empty&&e.key==='Enter'&&e.target.tagName==='INPUT'){e.preventDefault();document.querySelector('[data-nav="1"]').click()}};
-$('view').onchange=e=>{if(!S||S.empty)return;if(e.target.dataset.admin){setAdmin(e.target);return}if('online' in e.target.dataset){api('/api/admin/prices','PUT',{on:e.target.checked}).then(load).catch(x=>alertBox(x.message));return}const v=e.target.value;switch(e.target.id){
+$('view').onchange=e=>{if(!S||S.empty)return;if(e.target.dataset.admin){setAdmin(e.target);return}const v=e.target.value;switch(e.target.id){
   case'fmon':mon=v;break;case'fcat':fcat=v;break;case'acat':acat=v;break;case'fyear':year=+v;mon=null;load();return;default:return}render()};
 $('dlg').addEventListener('click',e=>{if(e.target===$('dlg'))$('dlg').close()});
 let rw=innerWidth;addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWidth;if(S&&!S.empty){if(view==='trends')charts();if(view==='accounts')Wealth.chart()}}});

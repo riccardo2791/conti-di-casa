@@ -14,18 +14,14 @@ import unittest
 import urllib.error
 import urllib.request
 import zipfile
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 os.environ.update(DATA_DIR=tempfile.mkdtemp())
 APP = Path(__file__).resolve().parent.parent / "app"
 sys.path.insert(0, str(APP))
-import market as MK  # noqa: E402
 import server as S  # noqa: E402
 import users as U  # noqa: E402
 
-REAL_CLOCK = S.clock
 PLAN = {
     "start": "2030-01", "currency": "EUR", "goal": 20, "bonus": 0, "account": {"name": "Anna", "email": "anna@example.com", "password": "secret-anna"},
     "people": [{"name": "Anna", "salary": 200000, "months": 13, "share": 60, "vouchers": 2500, "step": 5000}],
@@ -719,257 +715,6 @@ class Ledger(unittest.TestCase):
         self.assertEqual(self.wealth()["shared"]["net"], 25000000)        # starting the budget over leaves the wealth alone
 
 
-    # ------------------------------------------------ investment accounts
-    DIRECT = {"kind": "investment", "name": "Broker", "shared": True, "amount": 100000, "date": "2030-01-10"}
-
-    def broker(self, **more):
-        i = self.ok("/api/wealth", "POST", {**self.DIRECT, **more})["id"]
-        return i, self.ok(f"/api/wealth/{i}/holdings", "POST", {"name": "World ETF", "isin": "IE00B4L5Y983", "symbol": "SWDA.MI", "class": "stocks"})["id"]
-
-    def folio(self, i, **auth):
-        w = self.wealth(**auth)
-        return next(r for v in ("shared", "mine") for r in w[v]["rows"] if r.get("id") == i)
-
-    def op(self, i, code=200, **f):
-        c, data = self.call(f"/api/wealth/{i}/ops", "POST", {"date": "2030-01-10", **f})
-        self.assertEqual(c, code, data)
-        return json.loads(data)
-
-    def test_portfolio_average_and_cash(self):
-        i, h = self.broker()
-        self.op(i, kind="opening", holding=h, units=10, price=80)                      # already owned: the cash does not move
-        self.op(i, kind="buy", holding=h, units=5, price=100.5, fee=250)               # 502.50 + 2.50
-        r = self.folio(i)["portfolio"]
-        self.assertEqual((r["cash"], r["holdings"][0]["units"], r["holdings"][0]["cost"], round(r["holdings"][0]["average"], 4)), (100000 - 50500, 15, 130500, 87))
-        self.assertEqual((r["holdings"][0]["price"], r["holdings"][0]["value"], r["gain"]), (100.5, 150750, 20250))
-        self.assertEqual(self.folio(i)["amount"], 49500 + 150750)
-        self.op(i, kind="sell", holding=h, units=5, price=110, fee=100, tax=500)
-        r = self.folio(i)["portfolio"]
-        self.assertEqual((r["cash"], r["holdings"][0]["units"], r["holdings"][0]["cost"], r["earned"]), (49500 + 54400, 10, 87000, 54400 - 43500))
-        self.op(i, 400, kind="sell", holding=h, units=11, price=1)
-        self.op(i, 400, kind="sell", holding=h, units=1, price=1, date="2030-01-01")   # before owning it
-        self.op(i, kind="income", holding=h, amount=1000, tax=260)
-        self.op(i, kind="cost", amount=300)
-        self.assertEqual(self.folio(i)["portfolio"]["cash"], 103900 + 740 - 300)
-        self.ok(f"/api/wealth/{i}", "PUT", {**self.DIRECT, "amount": 104000})          # the real cash, as the broker shows it
-        self.assertEqual(self.folio(i)["portfolio"]["cash"], 104000)
-        self.op(i, kind="withdraw", amount=4000)
-        self.assertEqual(self.folio(i)["portfolio"]["cash"], 100000)
-        self.op(i, kind="sell", holding=h, units=10, price=110)
-        ops = self.folio(i)["portfolio"]["ops"]
-        buy = next(o for o in ops if o["kind"] == "opening")
-        self.assertEqual(self.call(f"/api/wealth/{i}/ops/{buy['id']}", "DELETE")[0], 400)      # the sale would have nothing to sell
-        self.assertEqual(self.folio(i)["portfolio"]["holdings"][0]["units"], 0)
-
-    def test_bonds_are_quoted_for_a_hundred(self):
-        i, _ = self.broker()
-        b = self.ok(f"/api/wealth/{i}/holdings", "POST", {"name": "Bond 2034", "class": "bonds", "per100": True, "maturity": "2034-03-01", "coupon": 3.5, "price": 101})["id"]
-        self.op(i, kind="buy", holding=b, units=500, price=98.5)
-        r = next(x for x in self.folio(i)["portfolio"]["holdings"] if x["id"] == b)
-        self.assertEqual((r["cost"], r["value"], r["average"]), (49250, 50500, 98.5))
-        self.assertEqual(self.folio(i)["portfolio"]["split"]["bonds"], 50500)
-
-    def test_portfolio_of_others(self):
-        self.add_luca()
-        other = {"auth": "Luca:secret-luca"}
-        i, h = self.broker(shared=False, name="Secret broker")
-        o = self.op(i, kind="opening", holding=h, units=1, price=10)["id"]
-        pl = self.ok(f"/api/wealth/{i}/plans", "POST", {"holding": h, "amount": 5000, "day": 20, "time": "15:00"})["id"]
-        for method, path, body in (("POST", "ops", {"kind": "cost", "amount": 1, "date": "2030-01-10"}), ("DELETE", f"ops/{o}", None), ("PUT", f"holdings/{h}", {"name": "x", "class": "other"}),
-                                   ("DELETE", f"holdings/{h}", None), ("DELETE", f"plans/{pl}", None), ("PUT", f"plans/{pl}", {"skip": True})):
-            self.assertEqual(self.call(f"/api/wealth/{i}/{path}", method, body, **other)[0], 400, path)
-            self.assertEqual(self.call(f"/api/wealth/{i}/{path}", method, body, Cookie="x=1")[0], 401, path)
-        mine = self.ok("/api/wealth", "POST", {**self.DIRECT, "shared": False}, **other)["id"]
-        for path in (f"ops/{o}", f"holdings/{h}", f"plans/{pl}"):                         # not even through an item of one's own
-            self.assertEqual(self.call(f"/api/wealth/{mine}/{path}", "DELETE", **other)[0], 400)
-        self.assertEqual(self.call(f"/api/wealth/{mine}/ops", "POST", {"kind": "opening", "holding": h, "units": 1, "price": 1, "date": "2030-01-10"}, **other)[0], 400)
-        for path in ("/api/wealth", "/api/state", "/api/backup"):
-            data = self.call(path, **other)[1]
-            self.assertFalse(any(x in data for x in (b"Secret broker", b"World ETF", b"SWDA")), path)
-        for body in ({"kind": "deposit", "amount": 100, "account": 1, "date": "2030-01-10"},):       # it would show in the one-offs of everybody
-            self.assertEqual(self.call(f"/api/wealth/{i}/ops", "POST", body)[0], 400)
-        fund = self.state()["fixed"][1]["id"]
-        self.assertEqual(self.call(f"/api/fixed/{fund}", "PUT", {"name": "Fund", "amount": 10000, "day": 5, "invest": True, "target": i})[0], 400)
-        self.assertEqual(self.state()["extras"], [])
-
-    def test_invested_fixed_cost_reaches_its_account(self):
-        i, _ = self.broker()
-        fund = self.state()["fixed"][1]["id"]
-        bank = self.state()["accounts"][0]["id"]
-        self.ok(f"/api/fixed/{fund}", "PUT", {"name": "Fund", "amount": 10000, "day": 20, "invest": True, "account": bank, "target": i, "from": "2030-01"})
-        S.automatic()
-        self.assertEqual(self.folio(i)["portfolio"]["cash"], 100000)
-        net = self.wealth()["shared"]["net"]
-        type(self).day = dt.date(2030, 1, 20)
-        S.automatic()
-        S.automatic()
-        self.assertEqual(self.folio(i)["portfolio"]["cash"], 110000)
-        self.assertEqual(self.wealth()["shared"]["net"], net)                             # from one pocket to the other
-        self.ok(f"/api/fixed/{fund}", "PUT", {"name": "Fund", "amount": 15000, "day": 20, "invest": True, "target": i, "from": "2030-02"})
-        type(self).day = dt.date(2030, 4, 2)                                             # the server was off for a while
-        S.automatic()
-        self.assertEqual([(o["date"], o["amount"], o["note"]) for o in self.folio(i)["portfolio"]["ops"]],
-                         [("2030-03-20", 15000, "Fund"), ("2030-02-20", 15000, "Fund"), ("2030-01-20", 10000, "Fund")])
-        self.assertEqual(next(f["target"] for f in self.state()["fixed"] if f["id"] == fund), i)
-        why = {w["what"]: w["amount"] for w in self.wealth()["shared"]["change"]["why"]}
-        self.assertNotIn("market", why)
-        self.ok("/api/reset", "POST", {"confirm": True})
-        self.assertEqual(self.folio(i)["portfolio"]["cash"], 140000)
-
-    def test_payment_from_the_budget(self):
-        i, _ = self.broker()
-        bank = self.state()["accounts"][0]
-        o = self.op(i, kind="deposit", amount=20000, account=bank["id"])["id"]
-        s = self.state()
-        self.assertEqual((s["accounts"][0]["balance"], s["extras"][0]["amount"], s["extras"][0]["note"], s["balance"]["check"]), (bank["balance"] - 20000, 20000, "Broker", 0))
-        x = s["extras"][0]
-        self.ok(f"/api/extras/{x['id']}", "PUT", {"date": "2030-01-10", "amount": 25000, "account": bank["id"]})
-        self.assertEqual(self.folio(i)["portfolio"]["cash"], 125000)
-        self.assertEqual(self.call(f"/api/extras/{x['id']}", "PUT", {"date": "2030-01-10", "amount": -5, "account": bank["id"]})[0], 400)
-        self.ok(f"/api/wealth/{i}/ops/{o}", "DELETE")
-        self.assertEqual((self.state()["extras"], self.state()["accounts"][0]["balance"], self.folio(i)["portfolio"]["cash"]), ([], bank["balance"], 100000))
-
-    def test_repeated_transfer(self):
-        a, b = (x["id"] for x in self.state()["accounts"][:2])
-        r = self.ok("/api/recurring", "POST", {"src": a, "dst": b, "amount": 1000, "note": "Card", "every": 1, "date": "2030-01-31"})["id"]
-        self.assertEqual(self.state()["moves"], [])
-        type(self).day = dt.date(2030, 4, 30)
-        S.automatic()
-        S.automatic()
-        self.assertEqual([m["date"] for m in self.state()["moves"]], ["2030-04-30", "2030-03-31", "2030-02-28", "2030-01-31"])
-        self.assertEqual(self.state()["recurring"][0]["next"], "2030-05-31")
-        self.ok(f"/api/recurring/{r}", "PUT", {"src": a, "dst": b, "amount": 2000, "every": 3, "date": "2030-04-30"})      # today: at once
-        self.assertEqual((self.state()["moves"][0]["amount"], self.state()["recurring"][0]["next"]), (2000, "2030-07-30"))
-        for bad in ({"every": 0}, {"dst": a}, {"date": "2030-04-01"}, {"date": "2032-01-01"}, {"amount": 0}):
-            self.assertEqual(self.call(f"/api/recurring/{r}", "PUT", {"src": a, "dst": b, "amount": 5, "every": 1, "date": "2030-05-01", **bad})[0], 400, bad)
-        self.ok("/api/restore?replace=1", "POST", self.call("/api/backup")[1])
-        self.assertEqual(self.state()["recurring"][0]["amount"], 2000)
-        self.ok(f"/api/recurring/{self.state()['recurring'][0]['id']}", "DELETE")
-        self.assertEqual(len(self.state()["moves"]), 5)
-
-    def market(self, answer):
-        """A pretend price service: answer(path, query) -> dict, or an error code."""
-        seen = []
-
-        class M(BaseHTTPRequestHandler):
-            def do_GET(self):
-                u = urlsplit(self.path)
-                q = {k: v[0] for k, v in parse_qs(u.query).items()}
-                seen.append((u.path, q))
-                a = answer(u.path, q)
-                self.send_response(a if isinstance(a, int) else 200)
-                self.end_headers()
-                self.wfile.write(json.dumps(a).encode())
-
-            def log_message(self, *a):
-                pass
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), M)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        old, MK.BASE = MK.BASE, f"http://127.0.0.1:{srv.server_port}"
-        self.addCleanup(lambda: (setattr(MK, "BASE", old), srv.shutdown(), srv.server_close(), S.WAIT.clear(), setattr(S, "clock", REAL_CLOCK)))
-        return seen
-
-    @staticmethod
-    def quotes(points, currency="EUR", price=100.0):
-        """points = [(datetime, open, close)]"""
-        return {"chart": {"result": [{"meta": {"currency": currency, "regularMarketPrice": price, "regularMarketTime": int(points[-1][0].timestamp()) if points else 0},
-                                      "timestamp": [int(p[0].timestamp()) for p in points], "indicators": {"quote": [{"open": [p[1] for p in points], "close": [p[2] for p in points]}]}}]}}
-
-    def test_planned_purchase_at_the_price_of_the_hour(self):
-        """Near today, because exact times are kept only for the last weeks."""
-        real = dt.datetime.now().replace(minute=0, second=0, microsecond=0)
-        due = (real - dt.timedelta(days=3)).replace(hour=15)
-        shift = dt.date(2030, 1, 10)
-        type(self).day = due.date() - dt.timedelta(days=1)
-        with S.DB() as c:
-            S.put(c, "start", "2020-01")
-        S.clock = lambda: dt.datetime.combine(self.day, dt.time(23))
-        bars = [(due - dt.timedelta(minutes=15), 90, 91), (due, None, None), (due + dt.timedelta(minutes=15), 92.5, 93), (due + dt.timedelta(minutes=30), 99, 99)]
-        up = [True]
-        self.market(lambda path, q: self.quotes(bars) if up[0] else 429)
-        i, h = self.broker(amount=100000, date=type(self).day.isoformat())
-        p = {"holding": h, "amount": 100000, "day": due.day, "time": "15:00", "fee": 200, "whole": True}
-        self.ok(f"/api/wealth/{i}/plans", "POST", p)
-        S.automatic()
-        self.assertEqual(self.folio(i)["portfolio"]["ops"], [])                           # not yet
-        type(self).day = due.date()
-        up[0] = False
-        S.automatic()
-        self.assertEqual((self.folio(i)["portfolio"]["ops"], self.folio(i)["portfolio"]["plans"][0]["problem"]), ([], "price"))
-        up[0] = True
-        S.automatic()
-        self.assertEqual(self.folio(i)["portfolio"]["ops"], [])                           # a failure is not tried again at once
-        S.WAIT.clear()
-        S.automatic()
-        S.automatic()
-        r = self.folio(i)["portfolio"]
-        self.assertEqual(len(r["ops"]), 1)
-        o = r["ops"][0]
-        self.assertEqual((o["date"], o["units"], o["price"], o["amount"], o["fee"], o["auto"]), (due.date().isoformat(), 10, 92.5, 92500, 200, 1))
-        self.assertEqual((r["cash"], r["plans"][0]["problem"], r["plans"][0]["next"]), (7300, None, S.add_months(due.strftime("%Y-%m"), 1)))
-        self.ok(f"/api/wealth/{i}/plans/{r['plans'][0]['id']}", "PUT", {"skip": True})
-        self.assertEqual(self.folio(i)["portfolio"]["plans"][0]["next"], S.add_months(due.strftime("%Y-%m"), 2))
-        type(self).day = shift
-
-    def test_planned_purchase_without_money_or_price(self):
-        i, h = self.broker(amount=5000)
-        self.market(lambda path, q: self.quotes([(dt.datetime(2030, 1, 20), 100, 100)]))
-        S.clock = lambda: dt.datetime.combine(self.day, dt.time(20))
-        by_hand = self.ok(f"/api/wealth/{i}/holdings", "POST", {"name": "Bond", "class": "bonds"})["id"]
-        a = self.ok(f"/api/wealth/{i}/plans", "POST", {"holding": h, "amount": 100000, "day": 20, "time": "09:30", "whole": True})["id"]
-        b = self.ok(f"/api/wealth/{i}/plans", "POST", {"holding": by_hand, "amount": 1000, "day": 20, "time": "09:30"})["id"]
-        type(self).day = dt.date(2030, 1, 20)
-        old, MK.price_at = MK.price_at, lambda *x: (dt.date(2030, 1, 20), 100.0)
-        try:
-            S.automatic()
-        finally:
-            MK.price_at = old
-        plans = {p["id"]: p["problem"] for p in self.folio(i)["portfolio"]["plans"]}
-        self.assertEqual(plans, {a: "cash", b: "price"})
-        self.op(i, kind="buy", holding=by_hand, units=10, price=1, date="2030-01-20", plan=b)      # written by hand: the plan goes on
-        self.assertEqual({p["id"]: p["next"] for p in self.folio(i)["portfolio"]["plans"]}, {a: "2030-01", b: "2030-02"})
-
-    def test_search_and_prices(self):
-        found = {"IE00B4L5Y983": [{"symbol": "IWDA.L", "longname": "iShares Core MSCI World", "quoteType": "ETF", "exchDisp": "London"}],
-                 "iShares Core MSCI World": [{"symbol": "SWDA.MI", "longname": "iShares Core MSCI World", "quoteType": "ETF", "exchDisp": "Milan"}, {"symbol": "X", "quoteType": "FUTURE"}, "junk"]}
-        now = dt.datetime.now()
-
-        def answer(path, q):
-            if path.endswith("/search"):
-                return {"quotes": found.get(q["q"], [])}
-            return self.quotes([(now, 1, 1)], "USD" if path.endswith("IWDA.L") else "EUR", 101.25)
-        seen = self.market(answer)
-        r = self.ok("/api/securities?q=IE00B4L5Y983")["found"]
-        self.assertEqual([(x["symbol"], x["currency"], x["usable"], x["isin"], x["class"]) for x in r], [("SWDA.MI", "EUR", True, "IE00B4L5Y983", "stocks"), ("IWDA.L", "USD", False, "IE00B4L5Y983", "stocks")])
-        self.assertEqual(self.call("/api/securities?q=IE00B4L5Y983", Cookie="x=1")[0], 401)
-        self.assertEqual(self.call("/api/securities?q=x")[0], 400)
-        i, h = self.broker()
-        self.op(i, kind="opening", holding=h, units=2, price=80)
-        self.assertEqual(self.ok("/api/prices", "POST", {})["missing"], 0)
-        with S.DB() as c:
-            self.assertEqual(c.execute("SELECT price FROM prices").fetchone()[0], 101.25)
-        self.assertTrue(all("2" != v for _, q in seen for v in q.values()))               # only the code goes out
-        self.ok("/api/admin/prices", "PUT", {"on": False})
-        n = len(seen)
-        self.assertEqual((self.call("/api/securities?q=IE00B4L5Y983")[0], self.ok("/api/prices", "POST", {})["asked"], len(seen)), (400, 0, n))
-
-    def test_portfolio_in_copies(self):
-        i, h = self.broker()
-        self.op(i, kind="opening", holding=h, units=3, price=50)
-        self.ok(f"/api/wealth/{i}/plans", "POST", {"holding": h, "amount": 5000, "day": 20, "time": "15:00"})
-        fund = self.state()["fixed"][1]["id"]
-        self.ok(f"/api/fixed/{fund}", "PUT", {"name": "Fund", "amount": 10000, "day": 20, "invest": True, "target": i})
-        before = self.folio(i)["portfolio"]
-        copy = self.call("/api/backup")[1]
-        self.ok(f"/api/wealth/{i}", "DELETE")
-        self.ok("/api/restore?replace=1", "POST", copy)
-        j = next(r["id"] for r in self.wealth()["shared"]["rows"] if r["name"] == "Broker")
-        after = self.folio(j)["portfolio"]
-        self.assertEqual((after["cash"], after["holdings"][0]["value"], len(after["plans"]), after["sources"]), (before["cash"], 15000, 1, [{"name": "Fund", "day": 20}]))
-        for q in ("UPDATE ops SET units='x'", "UPDATE ops SET kind='x'", "UPDATE holdings SET symbol='../x'", "UPDATE plans SET time='<b>'", "UPDATE ops SET units=-1", "UPDATE plans SET next='0001-01'"):
-            self.assertEqual(self.call("/api/restore?replace=1", "POST", self.tampered(q))[0], 400, q)
-
-
 class Translations(unittest.TestCase):
     def test_every_text_is_translated(self):
         js = (APP / "static" / "i18n.js").read_text()
@@ -978,8 +723,8 @@ class Translations(unittest.TestCase):
         for f in ("app.js", "setup.js", "login.js", "wealth.js"):
             s = (APP / "static" / f).read_text()
             used |= {m.replace("\\'", "'") for m in re.findall(r"(?<![\w$.])t\('((?:[^'\\]|\\.)*)'", s)}
-        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + "".join((APP / f).read_text() for f in ("wealth.py", "portfolio.py", "market.py"))
-        used |= set(re.findall(r'(?:UserError|Unavailable|self\.fail)\((?:\d+, )?"([^"]+)"', py)) | set(re.findall(r'(?:v_int|v_cents|v_text|v_real)\([^\n]*?, "([A-Z][^"]+)"', py))
+        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + (APP / "wealth.py").read_text()
+        used |= set(re.findall(r'(?:UserError|self\.fail)\((?:\d+, )?"([^"]+)"', py)) | set(re.findall(r'(?:v_int|v_cents|v_text)\([^\n]*?, "([A-Z][^"]+)"', py))
         self.assertEqual(sorted(used - known), [])
 
 

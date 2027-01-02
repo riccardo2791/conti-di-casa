@@ -8,7 +8,6 @@ import math
 import re
 import sqlite3
 
-import portfolio
 from wealth import KINDS as WEALTH
 
 MONTH = re.compile(r"(19[7-9]\d|20\d\d|21\d\d)-(0[1-9]|1[0-2])", re.ASCII)
@@ -109,11 +108,6 @@ def read(path):
         if {"wealth", "wealth_values", "wealth_months"} <= set(made):
             src.row_factory = sqlite3.Row
             found["wealth"] = [[dict(r) for r in src.execute(f"SELECT * FROM {t}")] for t in ("wealth", "wealth_values", "wealth_months")]
-            if {"holdings", "prices", "ops", "plans"} <= set(made):
-                found["portfolio"] = {t: [dict(r) for r in src.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in ("holdings", "prices", "ops", "plans")}
-            for t in ("recurring", "fixed_targets"):
-                if t in made:
-                    found[t] = [dict(r) for r in src.execute(f"SELECT * FROM {t}")]
         return found
     finally:
         src.close()
@@ -148,13 +142,6 @@ def write(con, found, accounts):
                         (text(r.get("name"), 40), email, password, status, value("users", "created", "REAL", r.get("created")), int(r.get("admin") == 1)))
 
 
-def write_recurring(con, found):
-    for r in found.get("recurring", []):
-        need(date(r["next"]) >= "2000")
-        con.execute("INSERT INTO recurring(src,dst,amount,note,day,every,next,by_user) VALUES(?,?,?,?,?,?,?,?)",
-                    (number(r["src"]), number(r["dst"]), number(r["amount"]), text(r["note"] or ""), number(r["day"], 1, 31), number(r["every"], 1, 12), date(r["next"]), text(r["by_user"] or "", 40)))
-
-
 def write_wealth(con, found, me, today):
     """Takes the shared items and, of the personal ones, only those of the account that is restoring the copy.
 
@@ -185,51 +172,8 @@ def write_wealth(con, found, me, today):
         if v["item"] in new:
             amount, rate, payment = (value("wealth_values", k, t, v[k]) for k, t in (("amount", "INTEGER"), ("rate", "REAL"), ("payment", "INTEGER")))
             need(amount is not None and amount >= 0 and 0 <= rate <= 50 and payment >= 0 and date(v["date"]) <= today.isoformat())
-            con.execute("INSERT INTO wealth_values(item,date,amount,rate,payment,at) VALUES(?,?,?,?,?,?)",
-                        (new[v["item"]], date(v["date"]), amount, rate, payment, value("wealth_values", "at", "REAL", v.get("at"))))
+            con.execute("INSERT INTO wealth_values VALUES(?,?,?,?,?)", (new[v["item"]], date(v["date"]), amount, rate, payment))
             full[v["item"]] = full.get(v["item"]) or bool(payment)
     need(set(full) == set(new) and all(r["day"] or not full[r["id"]] for r, _ in take))      # every item has a value, and its day if it has instalments
     for m in totals:
-        con.execute("INSERT INTO wealth_months(month,accounts,other) VALUES(?,?,?)",
-                    (month(m["month"]), value("wealth_months", "accounts", "INTEGER", m["accounts"]), value("wealth_months", "other", "INTEGER", m.get("other", 0))))
-    write_portfolio(con, found.get("portfolio"), new, today)
-    for r in found.get("fixed_targets", []):
-        if r["item"] in new and con.execute("SELECT 1 FROM wealth WHERE id=? AND owner IS NULL AND kind='investment'", (new[r["item"]],)).fetchone():
-            con.execute("INSERT INTO fixed_targets VALUES(?,?,?)", (number(r["fixed"]), new[r["item"]], month(r["next"])))
-
-
-def number(v, low=1, high=LIMIT, real=False):
-    need(not isinstance(v, bool) and isinstance(v, (int, float) if real else int) and math.isfinite(v) and low <= v <= high)
-    return v
-
-
-def write_portfolio(con, found, items, today):
-    """What is inside the investment accounts that have been taken. Numbers are given again: theirs may belong to others here."""
-    if not found:
-        return
-    new = {}
-    for h in found["holdings"]:
-        if h["item"] in items:
-            need(h["class"] in portfolio.CLASSES and re.fullmatch(r"[A-Z0-9.^=\-]{0,24}", h["symbol"] or "", re.ASCII) and re.fullmatch(r"([A-Z]{2}[A-Z0-9]{9}[0-9])?", h["isin"] or "", re.ASCII))
-            new[h["id"]] = con.execute("INSERT INTO holdings(item,name,isin,symbol,class,per100,maturity,coupon) VALUES(?,?,?,?,?,?,?,?)",
-                                       (items[h["item"]], text(h["name"], 80), h["isin"] or "", h["symbol"] or "", h["class"], int(h["per100"] == 1), None if h["maturity"] is None else date(h["maturity"]),
-                                        None if h["coupon"] is None else number(h["coupon"], 0, 100, True))).lastrowid
-    for p in found["prices"]:
-        if p["holding"] in new:
-            con.execute("INSERT INTO prices VALUES(?,?,?)", (new[p["holding"]], date(p["date"]), number(p["price"], 1e-9, 1e9, True)))
-    for o in found["ops"]:
-        if o["item"] not in items:
-            continue
-        need(o["kind"] in portfolio.KINDS and (o["holding"] is None or o["holding"] in new) and date(o["date"]) <= today.isoformat())
-        trade = o["kind"] in portfolio.TRADES
-        need(not trade or o["holding"] is not None)
-        con.execute("INSERT INTO ops(item,holding,date,kind,units,price,amount,fee,tax,note,auto,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (items[o["item"]], new.get(o["holding"]), date(o["date"]), o["kind"], number(o["units"], 1e-6, 1e9, True) if trade else None, number(o["price"], 1e-9, 1e9, True) if trade else None,
-                     number(o["amount"], 0), number(o["fee"], 0), number(o["tax"], 0), text(o["note"] or ""), int(o["auto"] == 1), number(o["at"], 0, LIMIT, True)))
-    for h in new.values():
-        portfolio.check_units(con, h)
-    for p in found["plans"]:
-        if p["item"] in items:
-            need(p["holding"] in new and isinstance(p["time"], str) and re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", p["time"], re.ASCII) and p["next"] >= "2000")
-            con.execute("INSERT INTO plans(item,holding,amount,day,time,fee,whole,next) VALUES(?,?,?,?,?,?,?,?)",
-                        (items[p["item"]], new[p["holding"]], number(p["amount"]), number(p["day"], 1, 31), p["time"], number(p["fee"], 0), int(p["whole"] == 1), month(p["next"])))
+        con.execute("INSERT INTO wealth_months VALUES(?,?)", (month(m["month"]), value("wealth_months", "accounts", "INTEGER", m["accounts"])))
