@@ -1,12 +1,13 @@
 /* Sign-in page: sign in, first access of an account without a password, new account, forgotten password. */
 const Login=(()=>{
-  let mode='login',who='',mail=false,err='',done='',busy=false;
+  let mode='login',who='',mail=false,demo=null,err='',done='',busy=false;
   const F=(k,l,o={})=>`<div class="f"><label for="l-${k}">${l}</label><input id="l-${k}" name="${k}" type="${o.type||'text'}" value="${esc(o.v||'')}" autocomplete="${o.ac||'off'}" autocapitalize="none" spellcheck="false" maxlength="200" ${o.mode?`inputmode="${o.mode}"`:''} required>${o.hint?`<div class="hint">${o.hint}</div>`:''}</div>`;
   const pass=(ac,l=t('Password'),hint='')=>F('password',l,{type:'password',ac,hint})+`<label class="check"><input type="checkbox" data-show><span>${t('Show the password')}</span></label>`;
   const rule=()=>t('At least 8 characters.');
   const link=(m,l)=>`<button type="button" class="link" data-mode="${m}">${l}</button>`;
   const back=()=>link('login',t('Back to sign-in'));
   const PAGES={
+    demo:()=>({h:t('Look around'),p:t('A made-up family with made-up numbers. You can add, change and delete whatever you want: every night it goes back to how it was.'),f:`<div class="enter">${demo.map((n,i)=>`<button type="button" class="main" data-enter="${i}">${t('Come in as {name}',{name:esc(n)})}</button>`).join('')}</div><p class="small mut">${t('Each of them has personal items the other does not see: try both.')}</p>`,ok:'',links:''}),
     login:()=>({h:t('Sign in'),f:F('who',t('Name or email'),{v:who,ac:'username'})+pass('current-password'),ok:t('Sign in'),links:link('forgot',t('Forgot your password?'))+link('register',t('Create an account'))}),
     first:()=>({h:t('Welcome, {name}',{name:esc(cap(who))}),p:t('It is your first sign-in: choose your password and the email for getting it back.'),f:`<input type="hidden" name="username" value="${esc(who)}" autocomplete="username">`+F('email',t('Email'),{type:'email',ac:'email'})+pass('new-password',t('New password'),rule()),ok:t('Save and sign in'),links:back()}),
     register:()=>({h:t('Create an account'),p:t('Someone who already uses the app will have to confirm it.'),f:F('name',t('Name'),{v:who.includes('@')?'':who,ac:'username'})+F('email',t('Email'),{type:'email',ac:'email'})+pass('new-password',t('Password'),rule()),ok:t('Create the account'),links:back()}),
@@ -26,6 +27,7 @@ const Login=(()=>{
     f.oninput=()=>{f.querySelector('.err').textContent=err=''};
     f.querySelectorAll('[data-show]').forEach(c=>c.onchange=()=>{f.elements.password.type=c.checked?'text':'password'});
     $('view').querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{if(f.elements.who)who=f.elements.who.value.trim();go(b.dataset.mode)});
+    $('view').querySelectorAll('[data-enter]').forEach(b=>b.onclick=async()=>{try{await api('/api/demo','POST',{who:+b.dataset.enter});view='today';await load()}catch(e){f.querySelector('.err').textContent=e.message}});
     [...f.querySelectorAll('input:not([type=hidden]):not([type=checkbox])')].find(i=>!i.value)?.focus();
   }
   function go(m,note=''){mode=m;err='';done=note;render();scrollTo(0,0)}
@@ -46,5 +48,5 @@ const Login=(()=>{
       mode='login';done='';view='today';await load();
     }catch(e){err=e.message;E.textContent=err}finally{busy=false}
   }
-  return {open(info){mail=!!info.mail;if(!document.querySelector('.door')){mode='login';err=done='';render()}}};
+  return {open(info){mail=!!info.mail;demo=info.demo;if(!document.querySelector('.door')){mode=demo?'demo':'login';err=done='';render()}}};
 })();

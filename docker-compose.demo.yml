@@ -1,0 +1,20 @@
+# A demo with made-up data, apart from the real app: it has no volume and goes back to the start every night.
+services:
+  demo:
+    image: ghcr.io/riccardo2791/conti-di-casa:latest
+    container_name: conti-demo
+    restart: unless-stopped
+    ports:
+      - "8088:8080"            # http://SERVER-IP:8088
+    environment:
+      TZ: Europe/Rome
+      DEMO: en                 # en or it: the language of the made-up data
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 200

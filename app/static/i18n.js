@@ -7,6 +7,14 @@ const LOCALE=()=>LANG==='en'&&/^en-/.test(navigator.language)?navigator.language
 const storeLang=l=>{if(LANGS[l]){LANG=l;try{localStorage.setItem('lang',l)}catch{}}};
 const t=(s,p={})=>((I18N[LANG]||{})[s]??s).replace(/\{(\w+)\}/g,(m,k)=>p[k]??m);
 const I18N={it:{
+"Look around":"Dai un'occhiata",
+"A made-up family with made-up numbers. You can add, change and delete whatever you want: every night it goes back to how it was.":"Una famiglia inventata con numeri inventati. Puoi aggiungere, modificare e cancellare quello che vuoi: ogni notte torna com'era.",
+"Come in as {name}":"Entra come {name}",
+"Each of them has personal items the other does not see: try both.":"Ognuno ha voci personali che l'altro non vede: provali entrambi.",
+"Demo: made-up data":"Demo: dati inventati",
+"Start again":"Ricomincia",
+"Back to the first data":"Tornata ai dati iniziali",
+"Not available in the demo":"Non disponibile nella demo",
 "1 movement":"1 movimento",
 "587 for most providers, 465 for some.":"587 per quasi tutti, 465 per alcuni.",
 "A few questions about income, fixed costs and spending. It takes about ten minutes, and everything can be changed later.":"Qualche domanda su entrate, spese fisse e categorie. Bastano circa dieci minuti e tutto si può cambiare dopo.",

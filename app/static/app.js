@@ -53,7 +53,7 @@ async function api(path,method='GET',body,raw){
 }
 async function load(){
   try{S=await api('/api/state'+(year?'?year='+year:''));$('alert').innerHTML='';render();
-    if(!S.empty&&!S.email&&!asked){asked=true;meForm()}}
+    if(!S.empty&&!S.email&&!S.demo&&!asked){asked=true;meForm()}}
   catch(e){if(!e.login)alertBox(e.message)}
 }
 let Admin=null;
@@ -70,6 +70,7 @@ const curYear=()=>+S.month.slice(0,4);
 const NAV=()=>({today:t('Today'),movements:t('Movements'),trends:t('Trends'),accounts:t('Wealth'),budget:t('Budget')});
 const ADD=()=>({tx:t('Add expense'),deposits:t('Add deposit'),extras:t('Add one-off'),transfers:t('Move leftover'),moves:t('Move money')});
 function render(){
+  $('demo').innerHTML=S.demo?`<div class="demo"><span>${t('Demo: made-up data')}</span><button class="link" data-demo>${t('Start again')}</button></div>`:'';
   $('nav').hidden=!!S.empty;$('add').hidden=!!S.empty||view==='budget'||view==='admin';
   if(S.empty){Setup.render();return}
   currency(S.currency);const names=NAV();
@@ -467,3 +468,4 @@ let rw=innerWidth;addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWid
 const refresh=()=>{if(!S||S.empty||document.hidden||$('dlg').open||['SELECT','INPUT'].includes(document.activeElement?.tagName)||document.querySelector('.tip'))return;load()};
 setInterval(refresh,30000);document.addEventListener('visibilitychange',refresh);
 locale();load();
+$('demo').onclick=async e=>{if(!e.target.closest('[data-demo]'))return;try{await api('/api/demo','POST',{who:S.users.findIndex(u=>u.name===S.me),fresh:true});Wealth.forget();Setup.clear();view='today';year=mon=null;fcat=acat='';await load();toast(t('Back to the first data'))}catch(x){alertBox(x.message)}};

@@ -173,6 +173,51 @@ def visit(g, lang):
     check(windows > 40, f"{lang}, {len(places)} pages and {windows} windows opened")
 
 
+def demo(b):
+    """Every page of the demo, as both people."""
+    port = PORT + 1
+    srv = subprocess.Popen([sys.executable, str(APP / "server.py")], env={**os.environ, "DEMO": "it", "PORT": str(port)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(2)
+        g = b.new_page(locale="it-IT", viewport={"width": 390, "height": 844}, device_scale_factor=2)
+        g.set_default_timeout(8000)
+        g.on("pageerror", lambda e: check(False, f"demo, error in the page: {e}"))
+
+        def picture(name):
+            if SHOTS:
+                g.screenshot(path=SHOTS / f"demo-{name}.png", full_page=True)
+        seen = []
+        for who in (0, 1):
+            g.context.clear_cookies()
+            g.goto(f"http://127.0.0.1:{port}")
+            g.wait_for_selector("[data-enter]")
+            picture("door")
+            g.click(f'[data-enter="{who}"]')
+            for v in ("today", "movements", "trends", "budget", "accounts"):
+                g.click(f'#nav [data-v="{v}"]')
+                g.wait_for_timeout(250)
+                if who == 0:
+                    picture(v)
+            g.click('[data-w="on"]')
+            g.wait_for_selector('[data-k="mine"]')
+            if who == 0:
+                picture("wealth")
+            g.click('[data-k="mine"]')
+            g.wait_for_timeout(200)
+            seen.append(g.inner_text("#view"))
+        check("TFR" in seen[1] and "TFR" not in seen[0], "demo, each person sees only their own items")
+        check("Demo" in g.inner_text("#demo"), "demo, the notice is always there")
+        g.evaluate("api('/api/reset','POST',{confirm:true}).then(load)")
+        g.wait_for_timeout(500)
+        time.sleep(4)
+        g.click("[data-demo]")
+        g.wait_for_timeout(1200)
+        check(g.evaluate("S.cats.length") == 5, "demo, it goes back to the first data")
+    finally:
+        srv.terminate()
+        srv.wait()
+
+
 def main():
     prices = ThreadingHTTPServer(("127.0.0.1", 0), Prices)
     threading.Thread(target=prices.serve_forever, daemon=True).start()
@@ -205,6 +250,10 @@ def main():
                     check(False, f"{lang}: stopped at {str(e)[:500]}")
                     if SHOTS:
                         g.screenshot(path=SHOTS / "stopped.png")
+            try:
+                demo(b)
+            except Exception as e:
+                check(False, f"demo: stopped at {str(e)[:500]}")
             b.close()
     finally:
         srv.terminate()

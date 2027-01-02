@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sqlite3
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 os.environ.update(DATA_DIR=tempfile.mkdtemp())
 APP = Path(__file__).resolve().parent.parent / "app"
 sys.path.insert(0, str(APP))
+import demo as DM  # noqa: E402
 import drive as D  # noqa: E402
 import market as MK  # noqa: E402
 import server as S  # noqa: E402
@@ -1210,6 +1212,61 @@ class Ledger(unittest.TestCase):
         x = self.state()["extras"][0]                                             # the two halves of a payment are still one
         self.ok(f"/api/extras/{x['id']}", "DELETE")
         self.assertEqual(next(r["amount"] for r in self.wealth()["shared"]["rows"] if r["name"] == "Broker"), 100000)
+
+
+    def test_demo_data_on_any_day(self):
+        for day in ("2027-01-01", "2027-02-28", "2028-02-29", "2027-03-31", "2027-08-09", "2027-10-12", "2027-12-31"):
+            type(self).day = dt.date.fromisoformat(day)
+            for lang in ("it", "en"):
+                with S.DB() as c:
+                    who = DM.fill(c, S, lang)
+                    s = S.state(c, c.execute("SELECT * FROM users WHERE id=?", (who[0],)).fetchone())
+                    w = [S.wealth.report(c, i, self.day) for i in who]
+                    left = c.execute("PRAGMA foreign_key_check").fetchall()
+                self.assertEqual((s["balance"]["check"], left, len(s["cats"])), (0, [], 5), day)
+                self.assertEqual(w[0]["shared"]["net"], w[1]["shared"]["net"])
+                self.assertFalse({r["name"] for r in w[0]["mine"]["rows"]} & {r["name"] for r in w[1]["mine"]["rows"]})
+                self.assertEqual(len(w[0]["shared"]["history"]), DM.MONTHS)
+                self.assertTrue(all(h["amount"] > 0 for h in w[0]["both"]["history"]))
+
+    def test_demo_server_is_apart(self):
+        """A real server process with DEMO on, pointed by mistake at a folder with data."""
+        folder = Path(tempfile.mkdtemp())
+        (folder / "conti.db").write_bytes(b"real data")
+        with socket.socket() as k:
+            k.bind(("127.0.0.1", 0))
+            port = k.getsockname()[1]
+        p = subprocess.Popen([sys.executable, str(APP / "server.py")], env={**os.environ, "DATA_DIR": str(folder), "DEMO": "it", "PORT": str(port)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def ask(method, path, body=None, cookie=""):
+            r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", json.dumps(body).encode() if body is not None else None, {"Cookie": cookie}, method=method)
+            try:
+                with urllib.request.urlopen(r) as a:
+                    return a.status, json.loads(a.read()), (a.headers["Set-Cookie"] or "").split(";")[0]
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read()), ""
+        try:
+            for _ in range(100):
+                try:
+                    ask("GET", "/healthz")
+                    break
+                except OSError:
+                    threading.Event().wait(.1)
+            code, a, _ = ask("GET", "/api/state")
+            self.assertEqual((code, a["demo"]), (401, ["Anna", "Marco"]))
+            _, _, cookie = ask("POST", "/api/demo", {"who": 0})
+            self.assertTrue(cookie.startswith("conti-demo="))                      # not the cookie of the real app
+            self.assertTrue(ask("GET", "/api/state", cookie=cookie)[1]["demo"])
+            for method, path in (("PUT", "/api/me"), ("POST", "/api/restore"), ("PUT", "/api/admin/mail"), ("POST", "/api/admin/ticket"), ("POST", "/api/admin/drive/start"), ("GET", "/api/admin/full-copy")):
+                self.assertEqual(ask(method, path, {} if method != "GET" else None, cookie)[1]["error"], "Not available in the demo", path)
+            self.assertEqual(ask("POST", "/api/login", {"who": "Anna", "password": "x"})[0], 401)
+            self.assertTrue(ask("GET", "/api/securities?q=oro", cookie=cookie)[1]["found"][0]["symbol"] == "ORO")
+        finally:
+            p.terminate()
+            p.wait()
+        self.assertEqual((folder / "conti.db").read_bytes(), b"real data")
+        self.assertEqual(self.call("/api/demo", "POST", {"who": 0}, Cookie="x=1")[0], 401)      # on a normal server it does not exist
 
 
 class Translations(unittest.TestCase):

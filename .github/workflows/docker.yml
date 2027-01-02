@@ -39,6 +39,10 @@ jobs:
           docker exec conti python -c "import os,sys,ssl,sqlite3; print(sys.version, ssl.OPENSSL_VERSION, sqlite3.sqlite_version, 'uid', os.getuid()); sys.exit(os.getuid() == 0)"
           docker stats --no-stream conti
           docker logs conti
+          docker run -d --name demo -p 8088:8080 -e DEMO=it --read-only --tmpfs /tmp --tmpfs /data --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --pids-limit 200 conti:test
+          for i in $(seq 20); do curl -fs http://127.0.0.1:8088/healthz && break; sleep 1; done
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"who":0}' http://127.0.0.1:8088/api/demo
+          docker logs demo
       - id: version
         run: echo "number=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app/server.py)" >> "$GITHUB_OUTPUT"
       - id: meta

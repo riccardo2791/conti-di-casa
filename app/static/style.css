@@ -73,6 +73,8 @@ a.btn.main{display:block;text-align:center;line-height:44px}
 @media(prefers-color-scheme:dark){.pos{color:var(--fill)}}
 .find{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
 dialog figure{margin:0}
+.demo{display:flex;justify-content:space-between;align-items:center;background:var(--soft);border-radius:8px;padding:2px 14px;margin-bottom:10px;font-size:14px;font-weight:600}
+.enter{display:grid;gap:10px}
 /* entry window */
 dialog{border:0;padding:0;background:var(--page);color:inherit;width:min(560px,100%);max-width:100%;max-height:94vh;max-height:94dvh;border-radius:14px 14px 0 0;margin:auto auto 0}
 @media(min-width:700px){dialog{margin:auto;border-radius:12px}}

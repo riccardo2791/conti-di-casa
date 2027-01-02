@@ -18,6 +18,7 @@ import secrets
 import socket
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from http.cookies import CookieError, SimpleCookie
@@ -26,6 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import copies
+import demo
 import drive
 import market
 import portfolio
@@ -35,7 +37,9 @@ from export import export_xlsx
 from ledger import account_balances, add_months, compute, days_in, quota, ym
 from users import UserError
 
-DATA = Path(os.environ.get("DATA_DIR", "/data"))
+DEMO = {"1": "en"}.get(os.environ.get("DEMO", "").strip().lower(), os.environ.get("DEMO", "").strip().lower())      # it or en: made-up data, see demo.py
+DATA = Path(tempfile.mkdtemp(prefix="conti-demo-") if DEMO else os.environ.get("DATA_DIR", "/data"))      # a demo never opens the real data
+COOKIE = "conti-demo" if DEMO else "conti"           # browsers share cookies between ports of the same address
 DB_PATH = DATA / "conti.db"
 STATIC = Path(__file__).parent / "static"
 PORT = int(os.environ.get("PORT", "8080"))
@@ -68,7 +72,7 @@ APP_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.9.1"
+VERSION = "2.10.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -202,7 +206,33 @@ class Newer(UserError):
     pass
 
 
+FILLED = [0.0]
+
+
+def fill_demo(con):
+    demo.fill(con, sys.modules[__name__], DEMO)
+    con.commit()
+    FILLED[0] = time.time()
+
+
+def demo_keeper():
+    """Back to the first data every night, or when somebody has filled it up."""
+    day = today()
+    while True:
+        time.sleep(60)
+        try:
+            if today() != day or DB_PATH.stat().st_size > 20_000_000:
+                with LOCK, DB() as con:
+                    fill_demo(con)
+                    con.execute("VACUUM")
+                day = today()
+        except Exception as e:
+            print("DEMO ERROR", repr(e), flush=True)
+
+
 def safety_copy(reason):
+    if DEMO:
+        return
     folder = DATA / "backup"
     folder.mkdir(exist_ok=True)
     backup(folder / f"{reason}-{time.strftime('%Y%m%d-%H%M%S')}.db")
@@ -638,7 +668,7 @@ def save_settings(con, b):
 # ---------------------------------------------------------------- state
 def state(con, user, year=None):
     s = compute(con, today(), year)
-    s.update({"me": user["name"] if user else "", "email": user["email"] or "" if user else "", "mail": users.mail_ready(con), "admin": bool(user and user["admin"]), "backup_problem": bool(user and user["admin"] and drive.problem(con)), "version": VERSION,
+    s.update({"me": user["name"] if user else "", "email": user["email"] or "" if user else "", "mail": users.mail_ready(con), "admin": bool(user and user["admin"]), "backup_problem": bool(user and user["admin"] and drive.problem(con)), "version": VERSION, "demo": bool(DEMO),
               "users": [{"id": u["id"], "name": u["name"], "status": u["status"], "admin": bool(u["admin"]), "email": u["email"] if u["status"] == "pending" else None}
                         for u in con.execute("SELECT * FROM users ORDER BY id")] if user else []})
     if s.get("empty"):
@@ -964,7 +994,7 @@ class H(BaseHTTPRequestHandler):
     def user(self, con):
         """The account making the request, or None."""
         try:
-            token = SimpleCookie(self.headers.get("Cookie", "")).get("conti")
+            token = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
         except CookieError:
             token = None
         if token:
@@ -987,7 +1017,7 @@ class H(BaseHTTPRequestHandler):
     def set_cookie(self, token):
         secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
         age = users.SESSION_DAYS * 86400 if token else 0
-        self.cookie = f"conti={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}"
+        self.cookie = f"{COOKIE}={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}"
 
     def send(self, code, obj=None, ctype="application/json", raw=None, cache=False, filename=None):
         data = raw if raw is not None else json.dumps(obj, ensure_ascii=False).encode()
@@ -1050,7 +1080,7 @@ class H(BaseHTTPRequestHandler):
         if method != "GET" and (self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none")
                                 or origin and urlsplit(origin).netloc != self.headers.get("Host")):
             return self.fail(403, "Request from another site")
-        door = method == "POST" and path in ("/api/login", "/api/claim", "/api/register", "/api/forgot", "/api/reset-password")
+        door = method == "POST" and (path == "/api/demo" if DEMO else path in ("/api/login", "/api/claim", "/api/register", "/api/forgot", "/api/reset-password"))
         entry = self.body() if door else None            # read before taking the lock: a slow sender must not stop the others
         with LOCK, DB() as con:
             claimed, ready = users.anyone(con), get(con, "start") is not None
@@ -1061,8 +1091,10 @@ class H(BaseHTTPRequestHandler):
                 return self.door(con, path, entry)
             first = not claimed and not ready            # an empty server: whoever arrives sets it up
             if user is None and not (first and path in ("/api/state", "/api/setup", "/api/restore")):
-                return self.send(401, {"error": "Sign in", "params": {}, "mail": users.mail_ready(con)})
+                return self.send(401, {"error": "Sign in", "params": {}, "mail": users.mail_ready(con), **({"demo": list(demo.NAMES)} if DEMO else {})})
         year = int(q["year"]) if re.fullmatch(r"[0-9]{4}", q.get("year", "")) else None
+        if DEMO and (method != "GET" and path.startswith(demo.CLOSED) or path == "/api/admin/full-copy"):
+            return self.fail(400, "Not available in the demo")
         if method == "GET":
             return self.route_get(path, q, year, user)
         if path.startswith("/api/admin/"):
@@ -1096,7 +1128,7 @@ class H(BaseHTTPRequestHandler):
                 if b.get("everywhere"):
                     con.execute("DELETE FROM sessions WHERE user=?", (user["id"],))
                 else:
-                    token = SimpleCookie(self.headers.get("Cookie", "")).get("conti")
+                    token = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
                     con.execute("DELETE FROM sessions WHERE token=?", (users.digest(token.value if token else ""),))
                 self.set_cookie("")
                 return self.done(con)
@@ -1158,6 +1190,10 @@ class H(BaseHTTPRequestHandler):
             self.set_cookie(users.open_session(con, i))
             return self.done(con)
 
+        if path == "/api/demo":
+            if b.get("fresh") is True and time.time() - FILLED[0] > 5:
+                fill_demo(con)
+            return enter(users.find(con, demo.NAMES[1 if b.get("who") == 1 else 0])["id"])
         if path == "/api/login":
             u = users.login(con, b.get("who"), b.get("password"))
             if u["status"] == "active":
@@ -1357,6 +1393,8 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    if DEMO not in ("", "it", "en"):
+        sys.exit("DEMO must be it or en.")
     before_update()
     init_db()
     if len(sys.argv) == 3 and sys.argv[1] == "reset-code":      # docker exec conti python server.py reset-code NAME
@@ -1374,8 +1412,14 @@ if __name__ == "__main__":
             users.set_admin(db, account["id"], True)
             print(f"{account['name']} is now an administrator.")
         sys.exit()
-    threading.Thread(target=daily_backup, daemon=True).start()
-    threading.Thread(target=evening_copy, daemon=True).start()
+    if DEMO:
+        demo.switch_on(DEMO)
+        with LOCK, DB() as db:
+            fill_demo(db)
+        threading.Thread(target=demo_keeper, daemon=True).start()
+    else:
+        threading.Thread(target=daily_backup, daemon=True).start()
+        threading.Thread(target=evening_copy, daemon=True).start()
     threading.Thread(target=scheduler, daemon=True).start()
     print(f"Conti di casa {VERSION} listening on :{PORT}", flush=True)
     Server(("0.0.0.0", PORT), H).serve_forever()

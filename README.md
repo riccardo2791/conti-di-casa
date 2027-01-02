@@ -74,6 +74,12 @@ The app asks only for `drive.file`: it can see just the files it makes. Full cop
 
 **Prices** come from Yahoo Finance, an unofficial source for personal use that may stop answering. The server sends only the codes of the securities. The administrator can switch this off in *Budget > Administration*; everything then works with prices written by hand. Only securities quoted in the currency of the budget are updated.
 
+## Demo
+
+To show the app around without showing your own numbers, run a second container with `DEMO=it` or `DEMO=en`: [docker-compose.demo.yml](docker-compose.demo.yml) is ready to use. It holds a made-up family with more than a year of movements, wealth and investments. Whoever opens it comes in with a button, as one of two people, and can try everything.
+
+It has no volume: the data live in memory and go back to the start every night, or with a button. Emails, Google Drive, prices from the internet, accounts and full copies are switched off. Even if `DEMO` were set by mistake on the real container, the real data would not be opened.
+
 ## Access and security
 
 Everyone has an account with a name, an email and a password. The setup creates the first one; the other people of the budget choose email and password at their first sign-in, and anyone can ask for an account from the sign-in page. In both cases **someone who is already in has to confirm them**, from *Today* or *Budget*.
@@ -159,6 +165,7 @@ app/wealth.py     shared and personal wealth
 app/drive.py      copies on Google Drive
 app/portfolio.py  what is inside the investment accounts, and what repeats by itself
 app/market.py     prices of securities
+app/demo.py       the made-up family of the demo
 app/copies.py     reading a downloaded copy
 app/xlsx.py       minimal .xlsx writer
 app/users.py      accounts, sessions, forgotten passwords
