@@ -16,6 +16,8 @@ function locale(){const g={useGrouping:'always'};
   const m=k=>[...Array(12).keys()].map(i=>new Intl.DateTimeFormat(LOCALE(),{month:k}).format(new Date(2026,i,15)));
   MONTHS=m('long');M3=m('short');document.documentElement.lang=LANG;currency(cur)}
 const eur=c=>(c<0?'−':'')+cf.format(Math.abs(c)/100);
+const MONEY={};      // amounts in another currency; without one, that of the budget
+const money=(c,code,whole)=>{if(!code||code===cur)return whole?eur0(c):eur(c);const k=code+!!whole+LANG;MONEY[k]??=new Intl.NumberFormat(LOCALE(),{style:'currency',currency:code,currencyDisplay:'narrowSymbol',useGrouping:'always',...(whole?{maximumFractionDigits:0,minimumFractionDigits:0}:{})});const a=Math.abs(c)/100;return (c<0&&(!whole||Math.round(a))?'−':'')+MONEY[k].format(whole?Math.round(a):a)};
 const eur0=c=>{const r=Math.round(Math.abs(c)/100);return (c<0&&r?'−':'')+cf0.format(r)};
 const mname=m=>cap(MONTHS[+m.slice(5)-1])+' '+m.slice(0,4);
 const addM=(m,n)=>{const k=+m.slice(0,4)*12+ +m.slice(5)-1+n;return Math.floor(k/12)+'-'+String(k%12+1).padStart(2,'0')};
@@ -190,7 +192,7 @@ admin(){
   ${m.source==='server'?`<p class="small mut">${t('These come from the variables of the server. What you write here takes their place.')}</p>`:''}
   <div class="acts"><button class="${on?'':'main'}" data-act="mail">${on?t('Change'):t('Set up emails')}</button>${on?`<button data-act="mailtest">${t('Send me a test email')}</button>`:''}${m.source==='app'?`<button class="danger" data-act="nomail">${t('Remove')}</button>`:''}</div>
   ${Admin?backups(Admin)+androidApp(Admin):''}
-  <h2>${t('Prices of securities')}</h2><div class="sheet"><label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-online ${S.online?'checked':''}><b>${t('Get them from the internet')}</b></label></div><p class="small mut">${t('The server asks Yahoo Finance, an unofficial source that may stop working. Only the codes of the securities are sent, never amounts or names.')}</p>
+  <h2>${t('Prices of securities')}</h2><div class="sheet"><label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-online ${S.online?'checked':''}><b>${t('Get them from the internet')}</b></label></div><p class="small mut">${t('The server asks Yahoo Finance, an unofficial source that may stop working. Only the codes of securities and currencies are sent, never amounts or names.')}</p>
   <h2>${t('Administrators')}</h2><p class="small mut">${t('Only they see this page.')}</p>
   <div class="sheet">${act.map(u=>`<label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-admin="${u.id}" ${u.admin?'checked':''}><b>${esc(u.name)}</b>${u.name===S.me?`<span class="tag">${t('It is you')}</span>`:''}</label>`).join('')}</div>`;
 }};
@@ -286,7 +288,7 @@ function form({title,intro='',fields,ok=t('Save'),save,del,delText=t('Delete')})
   fm.querySelector('[data-x]').onclick=()=>D.close();
   if(del){let armed=0;fm.querySelector('[data-del]').onclick=e=>{if(!armed){armed=1;e.target.textContent=t('Tap again to confirm');return}run(del)}}
   fm.querySelectorAll('.amount').forEach(a=>{const i=a.querySelector('input'),c=a.nextElementSibling;
-    const up=()=>{const v=parseAmount(i.value);c.textContent=/[+\-*\/x×−]/.test(i.value.slice(1))?(v===null?t('Finish the sum'):t('Makes {a}',{a:eur(v)})):''};
+    const up=()=>{const v=parseAmount(i.value);c.textContent=/[+\-*\/x×−]/.test(i.value.slice(1))?(v===null?t('Finish the sum'):t('Makes {a}',{a:money(v,fields.find(f=>f.k===i.name)?.cur)})):''};
     i.oninput=up;a.querySelectorAll('[data-ins]').forEach(b=>b.onclick=()=>{i.setRangeText(b.dataset.ins,i.selectionStart,i.selectionEnd,'end');i.focus();up()})});
   fm.addEventListener('input',()=>{err.textContent=''});
   const lv=fields.filter(f=>f.live),tell=()=>{const o=Object.fromEntries(new FormData(fm));lv.forEach(f=>fm.querySelector(`[data-live="${f.k}"]`).textContent=f.live(o))};

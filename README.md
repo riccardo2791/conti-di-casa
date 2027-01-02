@@ -72,7 +72,9 @@ The app asks only for `drive.file`: it can see just the files it makes. Full cop
 
 **Investment accounts** show cash, securities, average purchase price and gains. Securities can be looked up by ISIN, name or symbol, or written by hand. An investment among the fixed costs can reach an account by itself, and an automatic purchase then buys a security every month at the market price of the day and time you choose: correct it if your broker shows a different one. Nothing is really bought: the app only keeps the record.
 
-**Prices** come from Yahoo Finance, an unofficial source for personal use that may stop answering. The server sends only the codes of the securities. The administrator can switch this off in *Budget > Administration*; everything then works with prices written by hand. Only securities quoted in the currency of the budget are updated.
+**Prices** come from Yahoo Finance, an unofficial source for personal use that may stop answering. The server sends only the codes of securities and currencies. The administrator can switch this off in *Budget > Administration*; everything then works with prices written by hand. Exchange rates come from the same place.
+
+**Other currencies.** An investment account can be kept in another currency: its cash, securities and movements stay in it, and wealth shows them converted at the rate of each day. A security quoted in another currency can go into any account: each trade keeps the rate that was applied, the one of the day or the one your broker shows. The gain then says how much comes from the security and how much from the exchange rate.
 
 ## Demo
 
@@ -172,7 +174,8 @@ app/export.py     Excel export
 app/wealth.py     shared and personal wealth
 app/drive.py      copies on Google Drive
 app/portfolio.py  what is inside the investment accounts, and what repeats by itself
-app/market.py     prices of securities
+app/market.py     prices of securities and exchange rates from the internet
+app/exchange.py   amounts in other currencies
 app/demo.py       the made-up family of the demo
 app/phone.py      the Android app handed out to the phones
 app/copies.py     reading a downloaded copy

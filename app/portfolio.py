@@ -2,24 +2,28 @@
 
 Cash works like the accounts of the budget: the amount written by hand is the reference, and the movements recorded after
 that, from that date on, change it. Units and average price always come from the movements.
+Amounts and prices are in the currency of the account. ops.home is what a payment was worth in the currency of the budget;
+holdings.quoted is the currency of the exchange, when it is another one, and ops.fx the rate at which a trade was converted.
 Every function takes items that wealth.find() has already checked to belong to who is asking.
 """
 import datetime as dt
 import math
 
+import exchange
 from ledger import add_months, at, days_in, ym
 from users import UserError
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS holdings(
   id INTEGER PRIMARY KEY, item INTEGER NOT NULL REFERENCES wealth ON DELETE CASCADE, name TEXT NOT NULL, isin TEXT DEFAULT '', symbol TEXT DEFAULT '',
-  class TEXT NOT NULL, per100 INTEGER NOT NULL DEFAULT 0, maturity TEXT, coupon REAL);
+  class TEXT NOT NULL, per100 INTEGER NOT NULL DEFAULT 0, maturity TEXT, coupon REAL, quoted TEXT);
 CREATE TABLE IF NOT EXISTS prices(
   holding INTEGER NOT NULL REFERENCES holdings ON DELETE CASCADE, date TEXT NOT NULL, price REAL NOT NULL, PRIMARY KEY(holding,date));
 CREATE TABLE IF NOT EXISTS ops(
   id INTEGER PRIMARY KEY, item INTEGER NOT NULL REFERENCES wealth ON DELETE CASCADE, holding INTEGER REFERENCES holdings ON DELETE CASCADE,
   date TEXT NOT NULL, kind TEXT NOT NULL, units REAL, price REAL, amount INTEGER NOT NULL, fee INTEGER NOT NULL DEFAULT 0, tax INTEGER NOT NULL DEFAULT 0,
-  note TEXT DEFAULT '', auto INTEGER NOT NULL DEFAULT 0, extra INTEGER REFERENCES extras ON DELETE CASCADE, at REAL NOT NULL);
+  note TEXT DEFAULT '', auto INTEGER NOT NULL DEFAULT 0, extra INTEGER REFERENCES extras ON DELETE CASCADE, at REAL NOT NULL,
+  fx REAL, home INTEGER);
 CREATE TABLE IF NOT EXISTS plans(
   id INTEGER PRIMARY KEY, item INTEGER NOT NULL REFERENCES wealth ON DELETE CASCADE, holding INTEGER NOT NULL REFERENCES holdings ON DELETE CASCADE,
   amount INTEGER NOT NULL, day INTEGER NOT NULL, time TEXT NOT NULL, fee INTEGER NOT NULL DEFAULT 0, whole INTEGER NOT NULL DEFAULT 1, next TEXT NOT NULL, problem TEXT);
@@ -57,7 +61,7 @@ def cash_at(w, when):
     return base["amount"] + sum(effect(o) for o in w["ops"] if base["date"] <= o["date"] <= when and o["at"] > (base["at"] or 0))
 
 
-def position(ops, when="9999"):
+def position(ops, when="9999", weight=lambda o: 1):
     """Units, what they cost (fees included) and what has been earned by selling."""
     units, cost, earned = 0.0, 0, 0
     for o in ops:
@@ -69,7 +73,7 @@ def position(ops, when="9999"):
             earned += o["amount"] - o["fee"] - o["tax"] - out
             units, cost = (0.0, 0) if share == 1 else (units - o["units"], cost - out)
         else:
-            units, cost = units + o["units"], cost + o["amount"] + o["fee"] + o["tax"]
+            units, cost = units + o["units"], cost + round((o["amount"] + o["fee"] + o["tax"]) * weight(o))
     return round(units, 6), cost, earned
 
 
@@ -100,14 +104,21 @@ def value_at(w, when):
 
 def paid_in(w, since):
     """Money and securities that came from outside after a date: not a gain."""
-    return sum({"deposit": o["amount"], "withdraw": -o["amount"], "opening": o["amount"]}.get(o["kind"], 0) for o in w["ops"] if o["date"] > since)
+    return sum({"deposit": 1, "withdraw": -1, "opening": 1}.get(o["kind"], 0) * at_home(w, o) for o in w["ops"] if o["date"] > since)
+
+
+def at_home(w, o):
+    """A movement in the currency of the budget."""
+    return o["home"] if o.get("home") else round(o["amount"] * exchange.at(w["fx"], o["date"]))
 
 
 # ---------------------------------------------------------------- reading
 def load(con, w):
+    w["fx"] = exchange.series(con, w.get("currency"))
     w["ops"] = [dict(r) for r in con.execute("SELECT * FROM ops WHERE item=? ORDER BY date,id", (w["id"],))]
     w["holdings"] = [dict(r) for r in con.execute("SELECT * FROM holdings WHERE item=? ORDER BY id", (w["id"],))]
     for h in w["holdings"]:
+        h["fx"] = exchange.series(con, h["quoted"] or w.get("currency"))
         h["ops"] = [o for o in w["ops"] if o["holding"] == h["id"]]
         h["prices"] = [dict(r) for r in con.execute("SELECT date,price FROM prices WHERE holding=? ORDER BY date", (h["id"],))]
     return w
@@ -116,17 +127,25 @@ def load(con, w):
 def describe(con, w, today):
     """What the page of the portfolio shows."""
     now, cash, rows = today.isoformat(), cash_at(w, today.isoformat()) or 0, []
+    mine = exchange.at(w["fx"], now)
     for h in w["holdings"]:
         units, cost, earned = position(h["ops"], now)
         p, value = price_on(h, now), worth(h, now)
         income = sum(o["amount"] - o["fee"] - o["tax"] for o in h["ops"] if o["kind"] == "income")
-        rows.append({k: h[k] for k in ("id", "name", "isin", "symbol", "class", "per100", "maturity", "coupon")} | {
+        theirs, home = exchange.at(h["fx"], now), None
+        if w["fx"] or h["quoted"]:                     # in the currency of the budget, and how much of it comes from the exchange rate
+            paid = position(h["ops"], now, lambda o: exchange.at(w["fx"], o["date"]))[1]
+            quoted = position(h["ops"], now, lambda o: 1 / (o["fx"] or 1))[1]
+            worth_now = round(value * mine)
+            home = {"value": worth_now, "gain": worth_now - paid, "exchange": round(quoted * theirs) - paid if h["fx"] else 0}
+        rows.append({k: h[k] for k in ("id", "name", "isin", "symbol", "class", "per100", "maturity", "coupon", "quoted")} | {"rate": theirs / mine, "home": home, "priced_at": p and p[1] * exchange.at(w["fx"], p[0]) / exchange.at(h["fx"], p[0]),
             "units": units, "cost": cost, "value": value, "gain": value - cost, "earned": earned, "income": income, "used": bool(h["ops"]),
             "average": cost / units / (1 if h["per100"] else 100) if units else None, "price": p and p[1], "priced": p and p[0]})
     split = {c: sum(r["value"] for r in rows if r["class"] == c) for c in CLASSES}
-    return {"cash": cash, "holdings": rows, "split": split, "cost": sum(r["cost"] for r in rows), "gain": sum(r["gain"] for r in rows),
+    return {"currency": w.get("currency") if w["fx"] else None, "rate": mine, "rated": w["fx"] and (w["fx"][0] or [None])[-1], "total": cash + sum(r["value"] for r in rows),
+            "cash": cash, "holdings": rows, "split": split, "cost": sum(r["cost"] for r in rows), "gain": sum(r["gain"] for r in rows),
             "earned": sum(r["earned"] for r in rows), "income": sum(effect(o) for o in w["ops"] if o["kind"] == "income"),
-            "ops": [{k: o[k] for k in ("id", "holding", "date", "kind", "units", "price", "amount", "fee", "tax", "note", "auto", "extra")} for o in reversed(w["ops"])],
+            "ops": [{k: o[k] for k in ("id", "holding", "date", "kind", "units", "price", "amount", "fee", "tax", "note", "auto", "extra", "fx", "home")} for o in reversed(w["ops"])],
             "plans": [dict(r) | {"when": moment(r).isoformat(timespec="minutes")} for r in con.execute("SELECT * FROM plans WHERE item=? ORDER BY id", (w["id"],))],
             "sources": [dict(r) for r in con.execute("SELECT fixed.name,fixed.day FROM fixed_targets JOIN fixed ON fixed.id=fixed WHERE item=?", (w["id"],))]}
 
@@ -160,15 +179,16 @@ def save_op(con, item, i, f, now):
     if f["holding"] is not None:
         f["per100"] = holding(con, item, f["holding"])["per100"]
         if f["kind"] in TRADES:
+            f["price"] = round(f["price"] * (f.get("fx") or 1), 6)
             f["amount"] = gross(f["units"], f["price"], f["per100"])
             if not 0 < f["amount"] <= 10**11:
                 raise UserError("{what}: not a valid amount", what="Amount")
-    vals = [f[k] for k in ("holding", "date", "kind", "units", "price", "amount", "fee", "tax", "note")]
+    vals = [f[k] for k in ("holding", "date", "kind", "units", "price", "amount", "fee", "tax", "note")] + [f.get("fx"), f.get("home")]
     old = child(con, "ops", item, i) if i else None
     if i:
-        con.execute("UPDATE ops SET holding=?,date=?,kind=?,units=?,price=?,amount=?,fee=?,tax=?,note=?,auto=0 WHERE id=?", (*vals, i))
+        con.execute("UPDATE ops SET holding=?,date=?,kind=?,units=?,price=?,amount=?,fee=?,tax=?,note=?,fx=?,home=?,auto=0 WHERE id=?", (*vals, i))
     else:
-        i = con.execute("INSERT INTO ops(holding,date,kind,units,price,amount,fee,tax,note,item,at,auto) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        i = con.execute("INSERT INTO ops(holding,date,kind,units,price,amount,fee,tax,note,fx,home,item,at,auto) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (*vals, item, now, int(f.get("auto", 0)))).lastrowid
     for h in {f["holding"], old["holding"] if old else None} - {None}:
         check_units(con, h)
@@ -211,13 +231,15 @@ def run_transfers(con, today, now):
             con.execute("INSERT INTO moves(date,src,dst,amount,note,by_user,at) VALUES(?,?,?,?,?,?,?)", (nxt, r["src"], r["dst"], r["amount"], r["note"], r["by_user"], now))
             nxt = on_day(add_months(nxt[:7], r["every"]), r["day"]).isoformat()
         con.execute("UPDATE recurring SET next=? WHERE id=?", (nxt, r["id"]))
-    for r in con.execute("SELECT fixed_targets.*,day,name FROM fixed_targets JOIN fixed ON fixed.id=fixed").fetchall():
+    for r in con.execute("SELECT fixed_targets.*,fixed.day,fixed.name,currency FROM fixed_targets JOIN fixed ON fixed.id=fixed JOIN wealth ON wealth.id=item").fetchall():
         nxt = r["next"]
         series = [(a["month"], a["amount"]) for a in con.execute("SELECT month,amount FROM fixed_amounts WHERE fixed=? ORDER BY month", (r["fixed"],))]
         while on_day(nxt, r["day"]) <= today:
             amount = at(series, nxt, 0)
             if amount:
-                con.execute("INSERT INTO ops(item,date,kind,amount,note,auto,at) VALUES(?,?,'deposit',?,?,1,?)", (r["item"], on_day(nxt, r["day"]).isoformat(), amount, r["name"], now))
+                date = on_day(nxt, r["day"]).isoformat()
+                there = max(1, round(amount * exchange.factor(con, None, r["currency"], date)))
+                con.execute("INSERT INTO ops(item,date,kind,amount,note,auto,at,home) VALUES(?,?,'deposit',?,?,1,?,?)", (r["item"], date, there, r["name"], now, amount if r["currency"] else None))
             nxt = add_months(nxt, 1)
         con.execute("UPDATE fixed_targets SET next=? WHERE fixed=?", (nxt, r["fixed"]))
 
@@ -236,7 +258,7 @@ def set_target(con, fixed, item, today):
 
 def due(con, clock):
     """Purchases whose moment has come."""
-    found = con.execute("SELECT plans.*,symbol,per100 FROM plans JOIN holdings ON holdings.id=holding ORDER BY next,plans.id").fetchall()
+    found = con.execute("SELECT plans.*,symbol,per100,quoted,currency FROM plans JOIN holdings ON holdings.id=holding JOIN wealth ON wealth.id=plans.item ORDER BY next,plans.id").fetchall()
     return [dict(p) for p in found if moment(p) <= clock]
 
 
@@ -244,15 +266,17 @@ def buy(con, p, quote, now, today):
     """Records a purchase at the price found. The plan stays where it is, with the reason, when it cannot be done."""
     if not con.execute("SELECT 1 FROM plans WHERE id=? AND next=?", (p["id"], p["next"])).fetchone():
         return False                                       # changed or already done meanwhile
-    date, price = quote
-    w = load(con, {"id": p["item"], "values": [dict(r) for r in con.execute("SELECT * FROM wealth_values WHERE item=? ORDER BY date", (p["item"],))]})
+    date, seen = quote
+    fx = exchange.factor(con, p["quoted"], p["currency"], date.isoformat()) if p["quoted"] else None
+    price = seen * (fx or 1)
+    w = load(con, {"id": p["item"], "currency": p["currency"], "values": [dict(r) for r in con.execute("SELECT * FROM wealth_values WHERE item=? ORDER BY date", (p["item"],))]})
     money = min(p["amount"], cash_at(w, max(today, date).isoformat()) or 0) - p["fee"]
     units = max(0, money) / (price * (1 if p["per100"] else 100))
     units = math.floor(units + 1e-9) if p["whole"] else math.floor(units * 10000 + 1e-6) / 10000
     if units <= 0:
         con.execute("UPDATE plans SET problem='cash' WHERE id=?", (p["id"],))
         return False
-    save_op(con, p["item"], None, {"holding": p["holding"], "date": date.isoformat(), "kind": "buy", "units": units, "price": price, "amount": 0,
+    save_op(con, p["item"], None, {"holding": p["holding"], "date": date.isoformat(), "kind": "buy", "units": units, "price": seen, "fx": fx, "amount": 0,
                                    "fee": p["fee"], "tax": 0, "note": "", "auto": 1}, now)
     move_on(con, p)
     return True
@@ -263,6 +287,6 @@ def move_on(con, p):
 
 
 def held(con, me=None, everyone=False):
-    """Securities with a symbol: [(holding, symbol)]"""
-    rows = con.execute("SELECT holdings.id,symbol FROM holdings JOIN wealth ON wealth.id=item WHERE symbol<>'' AND (? OR owner IS NULL OR owner=?)", (int(everyone), me))
-    return [(r["id"], r["symbol"]) for r in rows]
+    """Securities with a symbol: [(holding, symbol, currency of the exchange)]"""
+    rows = con.execute("SELECT holdings.id,symbol,COALESCE(quoted,currency) c FROM holdings JOIN wealth ON wealth.id=item WHERE symbol<>'' AND (? OR owner IS NULL OR owner=?)", (int(everyone), me))
+    return [(r["id"], r["symbol"], r["c"] or exchange.base(con)) for r in rows]

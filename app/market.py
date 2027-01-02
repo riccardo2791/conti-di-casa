@@ -1,7 +1,7 @@
 """Prices of securities from the internet: the only connections the app opens by itself, besides emails.
 
 Yahoo Finance has no official service: the addresses used here are those of its website, for personal use, and may change
-or stop answering. Everything works without them too, with prices written by hand. Only the code of a security is sent,
+or stop answering. Everything works without them too, with prices written by hand. Only the code of a security or of a currency is sent,
 never how much of it there is or who owns it.
 """
 import datetime as dt
@@ -59,13 +59,20 @@ def good(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and 0 < x < 1e9
 
 
+def unit(meta):
+    """(currency, how many of these make one): London quotes in pence, Johannesburg and Tel Aviv in cents too."""
+    c = str(meta.get("currency") or "")[:5]
+    return {"GBp": ("GBP", 100), "GBX": ("GBP", 100), "ZAc": ("ZAR", 100), "ILA": ("ILS", 100)}.get(c, (c, 1))
+
+
 def latest(symbol, currency):
     """(date, price) of the last exchange, or None."""
     meta, _ = chart(symbol, range="1d", interval="1d")
     p, t = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
-    if meta.get("currency") != currency or not good(p) or not isinstance(t, int):
+    c, n = unit(meta)
+    if c != currency or not good(p) or not isinstance(t, int):
         return None
-    return dt.date.fromtimestamp(t), round(p, 6)
+    return dt.date.fromtimestamp(t), round(p / n, 6)
 
 
 def price_at(symbol, when, currency):
@@ -74,18 +81,29 @@ def price_at(symbol, when, currency):
     recent = now - start < 50 * 86400            # exact times are kept for about two months, then only the price of the day
     day = int(dt.datetime.combine(when.date(), dt.time()).timestamp())
     meta, points = chart(symbol, period1=start - 900 if recent else day, period2=min(now, start + 7 * 86400) + 60, interval="15m" if recent else "1d")
-    if meta and meta.get("currency") != currency:
+    c, n = unit(meta)
+    if meta and c != currency:
         return None
     for t, first, last in points:
         if recent and t >= start:
-            return dt.date.fromtimestamp(t), round(first, 6)
+            return dt.date.fromtimestamp(t), round(first / n, 6)
         if not recent and t >= day:
-            return dt.date.fromtimestamp(t), round(last, 6)
+            return dt.date.fromtimestamp(t), round(last / n, 6)
     return None
 
 
+def history(currency, base, since):
+    """[(date, rate)] day by day: how much one unit of a currency was worth in another."""
+    start = int(dt.datetime.combine(since - dt.timedelta(days=6), dt.time()).timestamp())
+    for pair, to, back in ((currency + base, base, False), (base + currency, currency, True)):
+        meta, points = chart(pair + "=X", period1=start, period2=int(time.time()) + 60, interval="1d")
+        if meta.get("currency") == to and points:
+            return [(dt.date.fromtimestamp(t), round(1 / last if back else last, 8)) for t, _, last in points]
+    return []
+
+
 def search(text, currency):
-    """Securities by ISIN, name or symbol, those in the currency of the budget first."""
+    """Securities by ISIN, name or symbol, those in the currency of the account first."""
     found = {}
     isin = text.upper() if re.fullmatch(r"[A-Za-z]{2}[A-Za-z0-9]{9}[0-9]", text) else ""
 
@@ -100,7 +118,8 @@ def search(text, currency):
         for r in found.values():
             if "currency" not in r:
                 meta, _ = chart(r["symbol"], range="1d", interval="1d")
-                r["currency"], r["price"] = str(meta.get("currency") or "")[:5], meta.get("regularMarketPrice") if good(meta.get("regularMarketPrice")) else None
+                r["currency"], n = unit(meta)
+                r["price"] = round(meta["regularMarketPrice"] / n, 6) if good(meta.get("regularMarketPrice")) else None
 
     look(text)
     prices()
@@ -114,5 +133,5 @@ def search(text, currency):
             r["class"] = "commodities"
         elif re.search(r"money market|overnight|monetar", r["name"], re.I):
             r["class"] = "money"
-        r["usable"] = r["currency"] == currency
-    return sorted((r for r in found.values() if r["price"]), key=lambda r: not r["usable"])
+        r["usable"] = bool(re.fullmatch(r"[A-Z]{3}", r["currency"]))
+    return sorted((r for r in found.values() if r["price"]), key=lambda r: (not r["usable"], r["currency"] != currency))

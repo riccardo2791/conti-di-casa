@@ -47,7 +47,11 @@ def switch_on(lang):
         found = [{"symbol": c[0], "isin": c[1], "name": c[2 if lang == "it" else 3], "market": "Demo", "class": c[4], "currency": currency, "price": price(c[0], dt.date.today()),
                   "usable": True, "per100": bool(c[8])} for c in CATALOG]
         return [f for f in found if text.lower() in (f["name"] + f["symbol"] + f["isin"]).lower()] or found
-    market.latest, market.price_at, market.search = latest, price_at, search
+
+    def history(currency, base, since):
+        days = [since + dt.timedelta(days=n) for n in range((dt.date.today() - since).days + 1)]
+        return [(d, round(.9 * (1 + .05 * math.sin(d.toordinal() / 60 + len(currency + base))), 4)) for d in days]
+    market.latest, market.price_at, market.search, market.history = latest, price_at, search, history
     users.ENV_MAIL.update(dict.fromkeys(users.ENV_MAIL, ""))
 
 

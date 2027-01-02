@@ -29,6 +29,7 @@ from urllib.parse import parse_qs, urlsplit
 import copies
 import demo
 import drive
+import exchange
 import market
 import phone
 import portfolio
@@ -73,7 +74,7 @@ APP_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.11.0"
+VERSION = "2.12.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -158,8 +159,10 @@ def init_db():
         con.executescript(wealth.SCHEMA)
         con.executescript(portfolio.SCHEMA)
         con.executescript(phone.SCHEMA)
-        # before v2.8
-        for table, column in (("wealth_values", "at REAL"), ("wealth_months", "other INTEGER NOT NULL DEFAULT 0")):
+        con.executescript(exchange.SCHEMA)
+        # before v2.8 and v2.12
+        for table, column in (("wealth_values", "at REAL"), ("wealth_months", "other INTEGER NOT NULL DEFAULT 0"), ("wealth", "currency TEXT"),
+                              ("holdings", "quoted TEXT"), ("ops", "fx REAL"), ("ops", "home INTEGER")):
             if column.split()[0] not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         # databases created before v2
@@ -281,7 +284,7 @@ def automatic():
         if get(con, "start") is None:
             return
         portfolio.run_transfers(con, today(), now())
-        plans, currency, web = portfolio.due(con, clock()), get(con, "currency"), online(con)
+        plans, base, web = portfolio.due(con, clock()), exchange.base(con), online(con)
     for p in plans:
         key = (p["id"], p["next"])
         if WAIT.get(key, 0) > time.time():
@@ -289,7 +292,7 @@ def automatic():
         quote, failed = None, not (p["symbol"] and web)
         if not failed:
             try:
-                quote = market.price_at(p["symbol"], portfolio.moment(p), currency)
+                quote = market.price_at(p["symbol"], portfolio.moment(p), p["quoted"] or p["currency"] or base)
                 failed = quote is None and clock() - portfolio.moment(p) > dt.timedelta(days=5)      # until then the exchange may be closed
             except UserError:
                 failed = True
@@ -302,22 +305,50 @@ def automatic():
                 WAIT[key] = time.time() + 3600
 
 
-def refresh_prices(securities):
-    """securities = [(holding, symbol)]. Returns how many could not be updated."""
+def fetch_rates(wanted=None):
+    """The exchange rates still missing for {currency: first day needed}, or for everything in use."""
     with DB() as con:
-        currency = get(con, "currency")
+        if not online(con):
+            return
+        base, todo = exchange.base(con), exchange.missing(con, exchange.used(con) if wanted is None else wanted, today())
+    found = exchange.ask(todo, base)
+    if found:
+        with LOCK, DB() as con:
+            exchange.store(con, found, base)
+
+
+def rates_wanted(user, path, b):
+    """{currency: day} that a change to an investment account is about to need: asked for before the data are locked."""
+    day = b.get("date") if isinstance(b.get("date"), str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", b["date"]) else today().isoformat()
+    wanted = {c: day for c in (b.get("currency"), b.get("quoted")) if isinstance(c, str) and exchange.CODE.fullmatch(c)}
+    m = re.fullmatch(r"/api/wealth/([0-9]{1,12})(?:/.*)?", path)
+    if m:
+        with DB() as con:
+            w = con.execute(f"SELECT currency FROM wealth WHERE id=? AND {wealth.MINE}", (int(m.group(1)), user["id"])).fetchone()
+            if w:
+                wanted.update({c: day for c in (w["currency"], *(r["quoted"] for r in con.execute("SELECT quoted FROM holdings WHERE item=?", (int(m.group(1)),)))) if c})
+            have = {c: exchange.series(con, c) for c in wanted}
+        wanted = {c: d for c, d in wanted.items() if have[c] is not None and (not have[c][0] or have[c][0][0] > d)}      # a later update is for the scheduler
+    return wanted
+
+
+def refresh_prices(securities):
+    """securities = [(holding, symbol, currency)]. Returns how many could not be updated."""
     found, missing = {}, 0
-    for symbol in sorted({s for _, s in securities}):
+    for symbol, currency in sorted({x[1:] for x in securities}):
         try:
-            found[symbol] = market.latest(symbol, currency)
+            found[symbol, currency] = market.latest(symbol, currency)
         except UserError:
-            found[symbol] = None
+            found[symbol, currency] = None
     with LOCK, DB() as con:
-        for h, symbol in securities:
-            if not found[symbol]:
+        for h, symbol, currency in securities:
+            if not found[symbol, currency]:
                 missing += 1
-            elif con.execute("SELECT 1 FROM holdings WHERE id=?", (h,)).fetchone():
-                portfolio.set_price(con, h, found[symbol][0].isoformat(), found[symbol][1])
+                continue
+            w = con.execute("SELECT quoted,currency FROM holdings JOIN wealth ON wealth.id=item WHERE holdings.id=?", (h,)).fetchone()
+            if w:
+                day, price = found[symbol, currency]
+                portfolio.set_price(con, h, day.isoformat(), round(price * (exchange.factor(con, w["quoted"], w["currency"], day.isoformat()) if w["quoted"] else 1), 6))
     return missing
 
 
@@ -330,6 +361,7 @@ def scheduler():
             if time.time() - prices > 6 * 3600:
                 with DB() as con:
                     todo = portfolio.held(con, everyone=True) if online(con) else []
+                fetch_rates()
                 refresh_prices(todo)
                 prices = time.time()
         except Exception as e:
@@ -656,6 +688,8 @@ def save_settings(con, b):
     if "start" in b and b["start"] != get(con, "start"):
         move_start(con, b["start"])
     if "currency" in b:
+        if v_currency(b["currency"]) != exchange.base(con) and exchange.used(con):
+            raise UserError("The currency cannot change: there are investments in other currencies")
         put(con, "currency", v_currency(b["currency"]))
     if "bonus" in b:
         put(con, "bonus", v_cents(b["bonus"], "Other income per year"))
@@ -679,7 +713,7 @@ def state(con, user, year=None):
     for t in ("tx", "deposits", "extras", "transfers", "moves"):
         s[t] = [dict(r) for r in con.execute(f"SELECT * FROM {t} WHERE date BETWEEN ? AND ? ORDER BY date DESC,id DESC", (a, b))]
     s["recurring"] = [dict(r) for r in con.execute("SELECT * FROM recurring ORDER BY next,id")]
-    s["targets"] = [dict(r) for r in con.execute("SELECT id,name FROM wealth WHERE owner IS NULL AND kind='investment' ORDER BY pos,id")]
+    s["targets"] = [dict(r) for r in con.execute("SELECT id,name,currency FROM wealth WHERE owner IS NULL AND kind='investment' ORDER BY pos,id")]
     goes = {r["fixed"]: r["item"] for r in con.execute("SELECT fixed,item FROM fixed_targets")}
     for f in s["fixed"]:
         f["target"] = goes.get(f["id"])
@@ -873,6 +907,17 @@ def clean_wealth(b):
     return fields, {"date": clean_day(b.get("date")), "amount": v_cents(b.get("amount"), "Value"), "rate": rate, "payment": payment}
 
 
+def save_wealth(con, user, i, b):
+    f, v = clean_wealth(b)
+    was = wealth.find(con, user["id"], i) if i else None
+    f["currency"] = was["currency"] if was else exchange.code(b["currency"]) if f["kind"] == "investment" and b.get("currency") not in (None, exchange.base(con)) else None
+    if f["currency"] and b.get("fx"):
+        exchange.put(con, f["currency"], v["date"], v_real(b["fx"], "Exchange rate", 10**6))
+    if not exchange.known(con, f["currency"]):
+        raise UserError("The exchange rate is not available: write it by hand")
+    return wealth.save(con, user["id"], i, f, v, now())
+
+
 def v_real(v, what, top=10**9):
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < v <= top:
         raise UserError("{what}: it must be greater than zero", what=what)
@@ -899,15 +944,20 @@ def change_portfolio(con, method, item, what, i, b, user):
         coupon = b.get("coupon") or None
         vals = [v_text(b.get("name")), isin, symbol, kind, int(bool(b.get("per100"))), clean_day(b["maturity"], far=True) if b.get("maturity") else None,
                 v_real(coupon, "Coupon in %", 100) if coupon else None]
+        own = w["currency"] or exchange.base(con)
+        old = portfolio.child(con, "holdings", item, i) if i else None
+        quoted = (exchange.code(b["quoted"]) if b["quoted"] != own else None) if b.get("quoted") else old and old["quoted"]
+        if not exchange.known(con, quoted):
+            raise UserError("The exchange rate is not available: try later")
+        vals.append(quoted)
         if i is None:
-            i = con.execute("INSERT INTO holdings(name,isin,symbol,class,per100,maturity,coupon,item) VALUES(?,?,?,?,?,?,?,?)", (*vals, item)).lastrowid
+            i = con.execute("INSERT INTO holdings(name,isin,symbol,class,per100,maturity,coupon,quoted,item) VALUES(?,?,?,?,?,?,?,?,?)", (*vals, item)).lastrowid
         else:
-            old = portfolio.child(con, "holdings", item, i)
-            if old["per100"] != vals[4] and con.execute("SELECT 1 FROM ops WHERE holding=? AND kind IN ('buy','sell','opening')", (i,)).fetchone():
+            if (old["per100"], old["quoted"]) != (vals[4], quoted) and con.execute("SELECT 1 FROM ops WHERE holding=? AND kind IN ('buy','sell','opening')", (i,)).fetchone():
                 raise UserError("How it is quoted cannot change once there are movements: delete the security and add it again")
-            con.execute("UPDATE holdings SET name=?,isin=?,symbol=?,class=?,per100=?,maturity=?,coupon=? WHERE id=?", (*vals, i))
+            con.execute("UPDATE holdings SET name=?,isin=?,symbol=?,class=?,per100=?,maturity=?,coupon=?,quoted=? WHERE id=?", (*vals, i))
         if b.get("price"):
-            portfolio.set_price(con, i, today().isoformat(), v_real(b["price"], "Price"))
+            portfolio.set_price(con, i, today().isoformat(), round(v_real(b["price"], "Price") * (exchange.factor(con, quoted, w["currency"], today().isoformat()) if quoted else 1), 6))
         return i
     if what == "ops":
         kind = b.get("kind")
@@ -920,6 +970,11 @@ def change_portfolio(con, method, item, what, i, b, user):
              "tax": v_cents(b.get("tax") or 0, "Taxes") if kind in ("sell", "income") else 0}
         if trade and f["holding"] is None:
             raise UserError("Choose a security")
+        if trade:
+            quoted = portfolio.holding(con, item, f["holding"])["quoted"]
+            f["fx"] = (v_real(b["fx"], "Exchange rate", 10**6) if b.get("fx") else round(exchange.factor(con, quoted, w["currency"], f["date"]), 6)) if quoted else None
+        elif w["currency"] and kind in ("deposit", "withdraw"):
+            f["home"] = v_cents(b["home"], zero=False) if b.get("home") else max(1, round(f["amount"] * exchange.factor(con, w["currency"], None, f["date"])))
         old = portfolio.child(con, "ops", item, i) if i else None
         if old and old["extra"] and kind != old["kind"]:
             raise UserError("Invalid request")
@@ -928,7 +983,7 @@ def change_portfolio(con, method, item, what, i, b, user):
         if kind in ("deposit", "withdraw") and (box is not None or old and old["extra"]):        # the money comes from, or goes to, the budget
             if w["owner"] is not None:
                 raise UserError("Only shared investment accounts can be paid from the budget")
-            x = {"date": v_date(con, f["date"]), "amount": f["amount"] * (1 if kind == "deposit" else -1)}
+            x = {"date": v_date(con, f["date"]), "amount": (f.get("home") or f["amount"]) * (1 if kind == "deposit" else -1)}
             if old and old["extra"]:
                 con.execute("UPDATE extras SET date=?,amount=? WHERE id=?", (x["date"], x["amount"], old["extra"]))
             elif not old:
@@ -1116,8 +1171,14 @@ class H(BaseHTTPRequestHandler):
             self.server.allow(self.connection, 200)
             with DB() as con:
                 todo = portfolio.held(con, user["id"]) if online(con) else []
+            fetch_rates()
             return self.send(200, {"ok": True, "missing": refresh_prices(todo), "asked": len(todo)})
         b = self.body()                                  # before the lock, as above
+        if ready and method in ("POST", "PUT") and path.startswith("/api/wealth"):
+            wanted = rates_wanted(user, path, b)
+            if wanted:
+                self.server.allow(self.connection, 120)
+                fetch_rates(wanted)
         with LOCK, DB() as con:
             if method == "POST" and path == "/api/setup":
                 if ready:
@@ -1160,7 +1221,7 @@ class H(BaseHTTPRequestHandler):
                     wealth.delete_value(con, user["id"], i, day) if day else wealth.delete(con, user["id"], i)
                     return self.done(con)
                 if not day and (method, i is None) in (("POST", True), ("PUT", False)):
-                    return self.done(con, id=wealth.save(con, user["id"], i, *clean_wealth(b), now()))
+                    return self.done(con, id=save_wealth(con, user, i, b))
             if method == "PUT" and path == "/api/settings":
                 save_settings(con, b)
                 return self.done(con)
@@ -1311,7 +1372,9 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/securities":
             text = " ".join(q.get("q", "").split())[:60]
             with DB() as con:
-                currency, web = get(con, "currency", "EUR"), online(con)
+                currency, web = exchange.base(con), online(con)
+                if re.fullmatch(r"[0-9]{1,12}", q.get("item", "")):
+                    currency = wealth.find(con, user["id"], int(q["item"]))["currency"] or currency
             if not web:
                 raise UserError("Prices from the internet are switched off")
             if len(text) < 2:

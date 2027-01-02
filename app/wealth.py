@@ -6,6 +6,7 @@ Values are written by hand with their date. A debt with an instalment goes down 
 """
 import datetime as dt
 
+import exchange
 import portfolio
 from ledger import account_balances, add_months, days_in, months, ym
 from users import UserError
@@ -13,7 +14,7 @@ from users import UserError
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS wealth(
   id INTEGER PRIMARY KEY, owner INTEGER REFERENCES users ON DELETE CASCADE, name TEXT NOT NULL, kind TEXT NOT NULL,
-  day INTEGER, until TEXT, emergency INTEGER NOT NULL DEFAULT 0, note TEXT DEFAULT '', pos INTEGER DEFAULT 0);
+  day INTEGER, until TEXT, emergency INTEGER NOT NULL DEFAULT 0, note TEXT DEFAULT '', pos INTEGER DEFAULT 0, currency TEXT);
 CREATE TABLE IF NOT EXISTS wealth_values(
   item INTEGER NOT NULL REFERENCES wealth ON DELETE CASCADE, date TEXT NOT NULL, amount INTEGER NOT NULL,
   rate REAL NOT NULL DEFAULT 0, payment INTEGER NOT NULL DEFAULT 0, at REAL, PRIMARY KEY(item,date));
@@ -60,8 +61,11 @@ def value_at(values, day, when):
 
 
 def worth(w, when):
-    """Value of any item on a date."""
-    return portfolio.value_at(w, when.isoformat()) if w["kind"] == "investment" else value_at(w["values"], w["day"], when)
+    """Value of any item on a date, in the currency of the budget."""
+    if w["kind"] != "investment":
+        return value_at(w["values"], w["day"], when)
+    v = portfolio.value_at(w, when.isoformat())
+    return v if v is None else round(v * exchange.at(w["fx"], when.isoformat()))
 
 
 def plan(left, rate, payment, day, when):
@@ -219,8 +223,8 @@ def save(con, me, i, f, v, now):
         raise UserError("The instalment does not even cover the interest: check rate and amount")
     if i is None:
         pos = con.execute("SELECT COALESCE(MAX(pos),-1)+1 FROM wealth").fetchone()[0]
-        i = con.execute("INSERT INTO wealth(owner,name,kind,day,until,emergency,note,pos) VALUES(?,?,?,?,?,?,?,?)",
-                        (None if f["shared"] else me, f["name"], f["kind"], f["day"], f["until"], f["emergency"], f["note"], pos)).lastrowid
+        i = con.execute("INSERT INTO wealth(owner,name,kind,day,until,emergency,note,pos,currency) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (None if f["shared"] else me, f["name"], f["kind"], f["day"], f["until"], f["emergency"], f["note"], pos, f.get("currency"))).lastrowid
     else:
         find(con, me, i)
         values = [dict(r) for r in con.execute("SELECT * FROM wealth_values WHERE item=? ORDER BY date", (i,))]
@@ -261,3 +265,4 @@ def keep_only(con, me):
     for t in ("wealth_values", "ops", "plans", "holdings", "fixed_targets"):
         con.execute(f"DELETE FROM {t} WHERE item IN {others}", (me,))
     con.execute("DELETE FROM wealth WHERE owner IS NOT NULL AND owner IS NOT ?", (me,))
+    con.execute("DELETE FROM rates WHERE currency NOT IN (SELECT currency FROM wealth WHERE currency IS NOT NULL UNION SELECT quoted FROM holdings WHERE quoted IS NOT NULL)")

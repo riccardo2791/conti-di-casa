@@ -8,6 +8,7 @@ import math
 import re
 import sqlite3
 
+import exchange
 import portfolio
 from wealth import KINDS as WEALTH
 
@@ -111,7 +112,7 @@ def read(path):
             found["wealth"] = [[dict(r) for r in src.execute(f"SELECT * FROM {t}")] for t in ("wealth", "wealth_values", "wealth_months")]
             if {"holdings", "prices", "ops", "plans"} <= set(made):
                 found["portfolio"] = {t: [dict(r) for r in src.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in ("holdings", "prices", "ops", "plans")}
-            for t in ("recurring", "fixed_targets"):
+            for t in ("recurring", "fixed_targets", "rates"):
                 if t in made:
                     found[t] = [dict(r) for r in src.execute(f"SELECT * FROM {t}")]
         return found
@@ -184,9 +185,9 @@ def write_wealth(con, found, me, today):
     new = {}
     for r, owner in take:
         need(r["kind"] in WEALTH and (r["day"] is None or isinstance(r["day"], int) and 1 <= r["day"] <= 31))
-        new[r["id"]] = con.execute("INSERT INTO wealth(owner,name,kind,day,until,emergency,note,pos) VALUES(?,?,?,?,?,?,?,?)",
+        new[r["id"]] = con.execute("INSERT INTO wealth(owner,name,kind,day,until,emergency,note,pos,currency) VALUES(?,?,?,?,?,?,?,?,?)",
                                    (owner, text(r["name"], 80), r["kind"], r["day"], None if r["until"] is None else date(r["until"]),
-                                    int(r["emergency"] == 1), text(r["note"] or ""), value("wealth", "pos", "INTEGER", r["pos"]))).lastrowid
+                                    int(r["emergency"] == 1), text(r["note"] or ""), value("wealth", "pos", "INTEGER", r["pos"]), money(r.get("currency")) if r["kind"] == "investment" else None)).lastrowid
     full = {}
     for v in values:
         if v["item"] in new:
@@ -200,9 +201,17 @@ def write_wealth(con, found, me, today):
         con.execute("INSERT INTO wealth_months(month,accounts,other) VALUES(?,?,?)",
                     (month(m["month"]), value("wealth_months", "accounts", "INTEGER", m["accounts"]), value("wealth_months", "other", "INTEGER", m.get("other", 0))))
     write_portfolio(con, found.get("portfolio"), new, today)
+    for r in found.get("rates", []):
+        if con.execute("SELECT 1 FROM wealth WHERE currency=? UNION SELECT 1 FROM holdings WHERE quoted=?", (money(r["currency"]),) * 2).fetchone():
+            con.execute("INSERT OR REPLACE INTO rates VALUES(?,?,?,?)", (r["currency"], money(r["base"]), date(r["date"]), number(r["rate"], 1e-9, 1e9, True)))
     for r in found.get("fixed_targets", []):
         if r["item"] in new and con.execute("SELECT 1 FROM wealth WHERE id=? AND owner IS NULL AND kind='investment'", (new[r["item"]],)).fetchone():
             con.execute("INSERT INTO fixed_targets VALUES(?,?,?)", (number(r["fixed"]), new[r["item"]], month(r["next"])))
+
+
+def money(v):
+    need(v is None or isinstance(v, str) and exchange.CODE.fullmatch(v))
+    return v
 
 
 def number(v, low=1, high=LIMIT, real=False):
@@ -218,9 +227,9 @@ def write_portfolio(con, found, items, today):
     for h in found["holdings"]:
         if h["item"] in items:
             need(h["class"] in portfolio.CLASSES and re.fullmatch(r"[A-Z0-9.^=\-]{0,24}", h["symbol"] or "", re.ASCII) and re.fullmatch(r"([A-Z]{2}[A-Z0-9]{9}[0-9])?", h["isin"] or "", re.ASCII))
-            new[h["id"]] = con.execute("INSERT INTO holdings(item,name,isin,symbol,class,per100,maturity,coupon) VALUES(?,?,?,?,?,?,?,?)",
+            new[h["id"]] = con.execute("INSERT INTO holdings(item,name,isin,symbol,class,per100,maturity,coupon,quoted) VALUES(?,?,?,?,?,?,?,?,?)",
                                        (items[h["item"]], text(h["name"], 80), h["isin"] or "", h["symbol"] or "", h["class"], int(h["per100"] == 1), None if h["maturity"] is None else date(h["maturity"]),
-                                        None if h["coupon"] is None else number(h["coupon"], 0, 100, True))).lastrowid
+                                        None if h["coupon"] is None else number(h["coupon"], 0, 100, True), money(h.get("quoted")))).lastrowid
     for p in found["prices"]:
         if p["holding"] in new:
             con.execute("INSERT INTO prices VALUES(?,?,?)", (new[p["holding"]], date(p["date"]), number(p["price"], 1e-9, 1e9, True)))
@@ -231,9 +240,10 @@ def write_portfolio(con, found, items, today):
         trade = o["kind"] in portfolio.TRADES
         need(not trade or o["holding"] is not None)
         extra = o.get("extra") if con.execute("SELECT 1 FROM extras WHERE id=?", (o.get("extra") if isinstance(o.get("extra"), int) else None,)).fetchone() else None
-        con.execute("INSERT INTO ops(item,holding,date,kind,units,price,amount,fee,tax,note,auto,at,extra) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        con.execute("INSERT INTO ops(item,holding,date,kind,units,price,amount,fee,tax,note,auto,at,extra,fx,home) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (items[o["item"]], new.get(o["holding"]), date(o["date"]), o["kind"], number(o["units"], 1e-6, 1e9, True) if trade else None, number(o["price"], 1e-9, 1e9, True) if trade else None,
-                     number(o["amount"], 0), number(o["fee"], 0), number(o["tax"], 0), text(o["note"] or ""), int(o["auto"] == 1), number(o["at"], 0, LIMIT, True), extra))
+                     number(o["amount"], 0), number(o["fee"], 0), number(o["tax"], 0), text(o["note"] or ""), int(o["auto"] == 1), number(o["at"], 0, LIMIT, True), extra,
+                     None if o.get("fx") is None else number(o["fx"], 1e-9, 1e9, True), None if o.get("home") is None else number(o["home"], 0)))
     for h in new.values():
         portfolio.check_units(con, h)
     for p in found["plans"]:

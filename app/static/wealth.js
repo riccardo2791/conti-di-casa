@@ -1,6 +1,7 @@
 /* Wealth: what you own minus what you owe. Three views: shared, own (only its owner receives it) and both together. */
 const Wealth=(()=>{
-  let W=null,scope='shared',wait=false,folio=null;
+  let W=null,scope='shared',wait=false,folio=null,FC=null;      // FC: currency of the investment account on the screen, null when it is the one of the budget
+  const M=c=>money(c,FC),M0=c=>money(c,FC,true),own=()=>FC||S.currency,ratef=n=>new Intl.NumberFormat(LOCALE(),{minimumFractionDigits:4,maximumFractionDigits:4}).format(n);
   const KIND=()=>({home:t('House or property'),mortgage:t('Mortgage'),account:t('Bank account'),deposit:t('Savings or time deposit'),investment:t('Investments'),pension:t('Pension fund or severance pay'),other:t('Something else you own'),debt:t('Loan or other debt')});
   const GROUP=()=>({available:t('Available at once'),invested:t('Invested'),locked:t('Locked'),home:t('House'),other:t('Other')});
   const SCOPE=()=>({shared:t('Shared'),mine:t('Personal'),both:t('Combined')});
@@ -25,6 +26,7 @@ const Wealth=(()=>{
     if(r.plan)bits.push(t('{a} a month until {month}',{a:eur(r.payment),month:mon_(r.plan.end.slice(0,7))}));
     if(r.until)bits.push(r.until>W.today?t('Until {date}',{date:day(r.until)}):t('Matured on {date}',{date:day(r.until)}));
     if(r.emergency)bits.push(t('Emergency fund'));
+    if(r.portfolio?.currency)bits.push(money(r.portfolio.total,r.portfolio.currency,true));
     if(scope==='both'&&r.shared)bits.push(t('{p} of {a}',{p:pct(),a:eur0(r.whole)}));
     if(r.note)bits.push(esc(r.note));
     return bits.join(', ');
@@ -83,7 +85,9 @@ const Wealth=(()=>{
   function edit(r,kind,shared){
     const d=debt(kind),hints={home:t('What it would sell for today. Once a year is enough.'),investment:t('Only the money not invested, as your broker shows it. The securities are added afterwards.'),pension:t('From the last statement.')};
     window.form({title:r?esc(r.name):KIND()[kind],intro:r?'':shared?t('Shared: everyone in the app sees it.'):t('Only mine: the others do not see it.'),fields:[
-      {k:'amount',l:d?t('Left to pay'):kind==='investment'?t('Cash in the account'):t('Value'),t:'amount',opt:kind==='investment',v:r?r.portfolio?r.portfolio.cash:Math.abs(r.whole):null,hint:d?t('The capital left after the last instalment paid, as in the bank\'s plan.'):hints[kind]||''},
+      ...(!r&&kind==='investment'?[{k:'currency',l:t('Currency of the account'),t:'select',o:[...new Set([S.currency,...CURRENCIES])].map(c=>[c,c]),v:S.currency,hint:t('Choose the one your broker keeps the cash in. In your wealth it is converted every day.')}]:[]),
+      {k:'amount',cur:r?.portfolio?.currency,l:d?t('Left to pay'):kind==='investment'?t('Cash in the account'):t('Value'),t:'amount',opt:kind==='investment',v:r?r.portfolio?r.portfolio.cash:Math.abs(r.whole):null,hint:d?t('The capital left after the last instalment paid, as in the bank\'s plan.'):hints[kind]||''},
+      ...(kind==='investment'&&(!r||r.portfolio.currency)?[{k:'fx',l:t('Exchange rate (optional)'),t:'text',mode:'decimal',hint:r?fxHint(r.portfolio.currency):t('Only if the account is in another currency. It is looked up by itself: write it only to correct it.')}]:[]),
       {k:'date',l:t('On the day'),t:'date',v:W.today,min:'1970-01-01',max:W.today,hint:r?t('The values of the earlier dates stay in the history.'):''},
       {k:'name',l:t('Name'),t:'text',v:r?.name??(kind==='home'?t('House'):kind==='mortgage'?t('Mortgage'):'')},
       ...(d?[{k:'payment',l:kind==='mortgage'?t('Monthly instalment'):t('Monthly instalment (optional)'),t:'amount',v:r?.payment||null,opt:kind==='debt'},{k:'rate',l:t('Yearly interest rate in %'),t:'text',v:r?rate(r.rate):'',hint:t('With instalment and rate the debt goes down by itself every month.')},{k:'day',l:t('Day it is charged'),t:'number',v:r?.day??1}]:[]),
@@ -92,6 +96,7 @@ const Wealth=(()=>{
       {k:'note',l:t('Note (optional)'),t:'text',v:r?.note}],ok:r?t('Save'):t('Add'),
       save:async o=>{
         if(d){const n=+String(o.rate).replace('%','').replace(',','.');if(!(n>=0))throw new Error(t('Check: {what}',{what:t('Yearly interest rate in %')}));o.rate=n;o.day=o.payment?o.day:null}
+        if('fx' in o)o.fx=o.fx?num(o.fx,t('Exchange rate (optional)')):null;
         const done=await api('/api/wealth'+(r?'/'+r.id:''),r?'PUT':'POST',{...o,kind,shared});if(!r&&kind==='investment')folio=done.id;
         if(!r&&scope!=='both')scope=shared?'shared':'mine';
         W=await api('/api/wealth');return t('Saved')},
@@ -106,9 +111,9 @@ const Wealth=(()=>{
   }
 
   /* ------------------------------------------------ pictures */
-  function split(parts){
+  function split(parts,f=eur0){
     const P=parts.filter(x=>x.v>0),all=sum(P.map(x=>x.v));
-    return `<div class="split" aria-hidden="true">${P.map(x=>`<i style="flex:${x.v/all} 1 0;background:var(${x.c})"></i>`).join('')}</div><div class="key">${P.map(x=>`<i style="background:var(${x.c})"></i><span>${x.n}</span><b>${eur0(x.v)}</b><span>${nf0.format(x.v/all*100)}%</span>`).join('')}</div>`;
+    return `<div class="split" aria-hidden="true">${P.map(x=>`<i style="flex:${x.v/all} 1 0;background:var(${x.c})"></i>`).join('')}</div><div class="key">${P.map(x=>`<i style="background:var(${x.c})"></i><span>${x.n}</span><b>${f(x.v)}</b><span>${nf0.format(x.v/all*100)}%</span>`).join('')}</div>`;
   }
   function owned(rs){
     const v=sum(rs.filter(r=>r.kind==='home').map(r=>r.amount)),d=-sum(rs.filter(r=>r.kind==='mortgage').map(r=>r.amount));if(!v||!d)return'';
@@ -134,31 +139,38 @@ const Wealth=(()=>{
   const OP=()=>({buy:t('Purchase'),sell:t('Sale'),opening:t('Already owned'),deposit:t('Paid in'),withdraw:t('Taken out'),income:t('Coupon or dividend'),cost:t('Cost or tax')});
   const units=n=>new Intl.NumberFormat(LOCALE(),{maximumFractionDigits:6}).format(n),price=p=>new Intl.NumberFormat(LOCALE(),{minimumFractionDigits:2,maximumFractionDigits:4}).format(p);
   const num=(s,what)=>{let v=String(s).trim();if(v.includes(',')&&v.includes('.'))v=v.lastIndexOf(',')>v.lastIndexOf('.')?v.replace(/\./g,'').replace(',','.'):v.replace(/,/g,'');else v=v.replace(',','.');if(!v||!(+v>0))throw new Error(t('Check: {what}',{what}));return +v};
+  const fxHint=(from,to=S.currency)=>t('How many {b} for 1 {a}. Leave it empty to use the rate of the day.',{a:from,b:to});
   const raw=n=>n==null?'':String(n).replace('.',LANG==='it'?',':'.');
-  const color=v=>v<0?'neg':v>0?'pos':'',gain=(g,c)=>`<span class="${color(g)}">${g>0?'+':''}${eur(g)}${c?` (${g>0?'+':''}${nf.format(g/c*100)}%)`:''}</span>`;
-  const quote=h=>h.per100?t('{u} nominal, average {a}',{u:units(h.units),a:price(h.average)}):t('{u} units, average {a}',{u:units(h.units),a:price(h.average)});
+  const pr=p=>price(p)+(FC?' '+FC:'');
+  const color=v=>v<0?'neg':v>0?'pos':'',gain=(g,c)=>`<span class="${color(g)}">${g>0?'+':''}${M(g)}${c?` (${g>0?'+':''}${nf.format(g/c*100)}%)`:''}</span>`;
+  const plusE=v=>(v>0?'+':'')+eur(v);
+  const quote=h=>h.per100?t('{u} nominal, average {a}',{u:units(h.units),a:pr(h.average)}):t('{u} units, average {a}',{u:units(h.units),a:pr(h.average)});
   const reload=async()=>{W=await api('/api/wealth')};
 
   function folioPage(r){
+    FC=r.portfolio.currency;
+    const abroad=r.portfolio.holdings.filter(h=>h.units&&h.home),change=sum(abroad.map(h=>h.home.exchange)),all=sum(abroad.map(h=>h.home.gain));
     const p=r.portfolio,C=CLASS(),own=p.holdings.filter(h=>h.units),gone=p.holdings.filter(h=>!h.units),bad=p.plans.filter(x=>x.problem),old=own.some(h=>!h.symbol&&h.priced&&(new Date(W.today)-new Date(h.priced))/864e5>30);
     const name=i=>esc(p.holdings.find(h=>h.id===i)?.name??'?'),parts=[{n:t('Cash'),v:p.cash,c:CCOL.cash},...Object.keys(C).map(k=>({n:C[k],v:p.split[k],c:CCOL[k]}))];
     const soon=own.filter(h=>h.maturity&&(new Date(h.maturity)-new Date(W.today))/864e5<60);
     return `<button class="link" data-w="back" style="margin:-4px 0 8px">${t('Back to everything')}</button>
     <h2 style="margin-top:0">${esc(r.name)}<span class="tag">${r.shared?t('shared'):t('personal')}</span></h2>
-    <section class="sheet day"><div><div class="mut small">${t('Value')}</div><div class="big">${eur0(r.amount)}</div></div><div><div class="mut small">${t('Gain on the securities')}</div><div class="mid ${color(p.gain)}">${p.gain>0?'+':''}${eur0(p.gain)}</div>${p.cost?`<div class="mut small">${p.gain>0?'+':''}${nf.format(p.gain/p.cost*100)}%</div>`:''}</div></section>
+    <section class="sheet day"><div><div class="mut small">${t('Value')}</div><div class="big">${M0(p.total)}</div>${FC?`<div class="mut small">${t('{a} in your wealth',{a:eur0(r.amount)})}</div>`:''}</div><div><div class="mut small">${t('Gain on the securities')}</div><div class="mid ${color(p.gain)}">${p.gain>0?'+':''}${M0(p.gain)}</div>${p.cost?`<div class="mut small">${p.gain>0?'+':''}${nf.format(p.gain/p.cost*100)}%</div>`:''}</div></section>
+    ${FC?`<p class="small mut">${p.rated?t('1 {a} = {r} {b}, rate of {date}.',{a:FC,b:S.currency,r:ratef(p.rate),date:day(p.rated)}):t('The exchange rate is missing: write it in Name and options.')}</p>`:''}
+    ${abroad.length?`<div class="sheet" style="margin-top:12px"><div class="row"><span>${t('Gain from the securities')}</span><span class="amt ${color(all-change)}">${plusE(all-change)}</span></div><div class="row"><span>${t('Gain from the exchange rate')}</span><span class="amt ${color(change)}">${plusE(change)}</span></div><div class="row sum"><span>${t('In {c}, on the securities you have',{c:S.currency})}</span><span class="amt ${color(all)}">${plusE(all)}</span></div></div>`:''}
     ${bad.map(x=>`<div class="note bad" style="margin-top:12px"><b>${t('Purchase of {name} not done',{name:name(x.holding)})}</b><p class="small">${x.problem==='cash'?t('There was not enough cash in the account on {date}. It is tried again every hour.',{date:day(x.when.slice(0,10))}):t('The price of {date} is not available. Write the purchase by hand, as your broker shows it.',{date:day(x.when.slice(0,10))})}</p><div class="acts"><button data-w="byhand" data-id="${x.id}">${t('Write it by hand')}</button><button data-w="skip" data-id="${x.id}">${t('Skip this month')}</button></div></div>`).join('')}
     ${soon.map(h=>`<div class="note" style="margin-top:12px">${h.maturity<=W.today?t('{name} has matured: record the repayment as a sale.',{name:esc(h.name)}):t('{name} matures on {date}.',{name:esc(h.name),date:day(h.maturity)})}</div>`).join('')}
-    ${parts.filter(x=>x.v>0).length>1?`<h2>${t('What it is made of')}</h2><div class="sheet pad">${split(parts)}</div>`:''}
-    <h2>${t('Cash')}</h2><div class="sheet"><button class="row" data-w="cash"><b>${t('Not invested')}</b><span class="amt ${cls(p.cash)}">${eur(p.cash)}</span><span class="sub"><span>${p.sources.length?p.sources.map(s=>t('{name} arrives on day {d}',{name:esc(s.name),d:s.day})).join(', '):t('Tap to write the real amount')}</span></span></button></div>
+    ${parts.filter(x=>x.v>0).length>1?`<h2>${t('What it is made of')}</h2><div class="sheet pad">${split(parts,M0)}</div>`:''}
+    <h2>${t('Cash')}</h2><div class="sheet"><button class="row" data-w="cash"><b>${t('Not invested')}</b><span class="amt ${cls(p.cash)}">${M(p.cash)}</span><span class="sub"><span>${p.sources.length?p.sources.map(s=>t('{name} arrives on day {d}',{name:esc(s.name),d:s.day})).join(', '):t('Tap to write the real amount')}</span></span></button></div>
     <div class="acts"><button data-w="op" data-k="deposit">${t('Pay in')}</button><button data-w="op" data-k="withdraw">${t('Take out')}</button><button data-w="op" data-k="income">${t('Coupon or dividend')}</button><button data-w="op" data-k="cost">${t('Cost or tax')}</button></div>
     ${r.shared&&!p.sources.length?`<p class="small mut">${t('To have the monthly investment arrive here by itself, open it among the fixed costs in Budget and choose this account.')}</p>`:''}
-    <h2>${t('Securities')}</h2>${own.length?`<div class="sheet">${own.map(h=>`<button class="row" data-w="holding" data-id="${h.id}"><b>${esc(h.name)}</b><span class="amt">${eur(h.value)}</span><span class="sub"><span>${quote(h)}</span>${gain(h.gain,h.cost)}</span><span class="sub"><span>${h.price?t('Price {a} of {date}',{a:price(h.price),date:day(h.priced)}):t('No price yet: the cost is shown')}</span></span></button>`).join('')}</div>`:`<div class="sheet pad">${t('No securities yet. Use the button below: you can look them up by ISIN.')}</div>`}
+    <h2>${t('Securities')}</h2>${own.length?`<div class="sheet">${own.map(h=>`<button class="row" data-w="holding" data-id="${h.id}"><b>${esc(h.name)}</b><span class="amt">${M(h.value)}</span><span class="sub"><span>${quote(h)}</span>${gain(h.gain,h.cost)}</span><span class="sub"><span>${h.price?t('Price {a} of {date}',{a:pr(h.price),date:day(h.priced)})+(h.quoted&&h.priced_at?` (${price(h.priced_at)} ${h.quoted})`:''):t('No price yet: the cost is shown')}</span></span></button>`).join('')}</div>`:`<div class="sheet pad">${t('No securities yet. Use the button below: you can look them up by ISIN.')}</div>`}
     <div class="acts">${p.holdings.length?`<button data-w="op" data-k="buy">${t('Buy')}</button>`:''}${own.length?`<button data-w="op" data-k="sell">${t('Sell')}</button>`:''}${own.some(h=>h.symbol)&&S.online?`<button data-w="prices">${t('Update the prices')}</button>`:''}</div>
     ${old?`<p class="small mut">${t('Some prices written by hand are more than a month old: tap the security to update them.')}</p>`:''}
-    ${p.earned||p.income?`<div class="sheet" style="margin-top:12px">${p.earned?`<div class="row"><span>${t('Earned by selling')}</span><span class="amt ${color(p.earned)}">${eur(p.earned)}</span></div>`:''}${p.income?`<div class="row"><span>${t('Coupons and dividends')}</span><span class="amt">${eur(p.income)}</span></div>`:''}</div>`:''}
-    ${p.holdings.length?`<h2>${t('Automatic purchases')}</h2>${p.plans.length?`<div class="sheet">${p.plans.map(x=>`<button class="row" data-w="plan" data-id="${x.id}"><b>${name(x.holding)}</b><span class="amt">${eur(x.amount)}</span><span class="sub"><span>${t('Day {d} at {h}',{d:x.day,h:x.time})}</span><span>${t('Next on {date}',{date:day(x.when.slice(0,10))})}</span></span></button>`).join('')}</div>`:`<p class="small mut">${t('Every month, on the day and at the time you choose, the purchase is recorded at the price of that moment.')}</p>`}<div class="acts"><button data-w="newplan">${t('Add automatic purchase')}</button></div>`:''}
-    ${gone.length?`<details class="sheet" style="margin-top:14px"><summary>${t('Securities you do not have now')}</summary>${gone.map(h=>`<button class="row" data-w="holding" data-id="${h.id}"><b>${esc(h.name)}</b><span class="amt ${color(h.earned)}">${h.earned?eur(h.earned):''}</span></button>`).join('')}</details>`:''}
-    ${p.ops.length?`<h2>${t('Movements')}</h2><div class="sheet">${p.ops.slice(0,60).map(o=>`<button class="row" data-w="edit" data-id="${o.id}"><b>${OP()[o.kind]}${o.holding?' '+name(o.holding):''}</b><span class="amt">${eur(o.amount)}</span><span class="sub"><span>${[day(o.date),o.units?`${units(o.units)} × ${price(o.price)}`:'',esc(o.note)].filter(Boolean).join(', ')}</span><span>${o.auto?t('automatic'):''}</span></span></button>`).join('')}</div>`:''}
+    ${p.earned||p.income?`<div class="sheet" style="margin-top:12px">${p.earned?`<div class="row"><span>${t('Earned by selling')}</span><span class="amt ${color(p.earned)}">${M(p.earned)}</span></div>`:''}${p.income?`<div class="row"><span>${t('Coupons and dividends')}</span><span class="amt">${M(p.income)}</span></div>`:''}</div>`:''}
+    ${p.holdings.length?`<h2>${t('Automatic purchases')}</h2>${p.plans.length?`<div class="sheet">${p.plans.map(x=>`<button class="row" data-w="plan" data-id="${x.id}"><b>${name(x.holding)}</b><span class="amt">${M(x.amount)}</span><span class="sub"><span>${t('Day {d} at {h}',{d:x.day,h:x.time})}</span><span>${t('Next on {date}',{date:day(x.when.slice(0,10))})}</span></span></button>`).join('')}</div>`:`<p class="small mut">${t('Every month, on the day and at the time you choose, the purchase is recorded at the price of that moment.')}</p>`}<div class="acts"><button data-w="newplan">${t('Add automatic purchase')}</button></div>`:''}
+    ${gone.length?`<details class="sheet" style="margin-top:14px"><summary>${t('Securities you do not have now')}</summary>${gone.map(h=>`<button class="row" data-w="holding" data-id="${h.id}"><b>${esc(h.name)}</b><span class="amt ${color(h.earned)}">${h.earned?M(h.earned):''}</span></button>`).join('')}</details>`:''}
+    ${p.ops.length?`<h2>${t('Movements')}</h2><div class="sheet">${p.ops.slice(0,60).map(o=>`<button class="row" data-w="edit" data-id="${o.id}"><b>${OP()[o.kind]}${o.holding?' '+name(o.holding):''}</b><span class="amt">${M(o.amount)}</span><span class="sub"><span>${[day(o.date),o.units?`${units(o.units)} × ${price(o.fx?o.price/o.fx:o.price)}${o.fx?' '+p.holdings.find(h=>h.id===o.holding)?.quoted:FC?' '+FC:''}`:'',o.home?eur(o.home):'',esc(o.note)].filter(Boolean).join(', ')}</span><span>${o.auto?t('automatic'):''}</span></span></button>`).join('')}</div>`:''}
     <div class="acts"><button data-w="settings">${t('Name and options')}</button></div>`;
   }
   const at=(r,i)=>r.portfolio.holdings.find(h=>h.id===+i);
@@ -175,36 +187,42 @@ const Wealth=(()=>{
     else if(d.w==='prices'){toast(t('Asking for the prices…'));try{const x=await api('/api/prices','POST',{});await reload();render();toast(x.missing?t('{n} prices not found: write them by hand',{n:x.missing}):t('Prices updated'))}catch(e){alertBox(e.message)}}
   }
   function opForm(r,kind,o,pre={}){
+    FC=r.portfolio.currency;
     const p=r.portfolio,x=o??pre,trade=['buy','sell','opening'].includes(kind),hs=p.holdings.filter(h=>kind!=='sell'||h.units||h.id===x.holding),one=hs.length===1?hs[0].id:'';
-    const sel=f=>p.holdings.find(h=>String(h.id)===f.holding),calc=f=>{try{const h=sel(f);return Math.round(num(f.units,'')*num(f.price,'')*(h?.per100?1:100))}catch{return null}};
+    const fx=(h,f)=>{if(!h?.quoted)return 1;try{return f.fx?num(f.fx,''):h.rate}catch{return h.rate}},Q=f=>sel(f)?.quoted||own();
+    const sel=f=>p.holdings.find(h=>String(h.id)===f.holding),calc=f=>{try{const h=sel(f);return Math.round(num(f.units,'')*num(f.price,'')*(h?.per100?1:100)*fx(h,f))}catch{return null}};
     const F=[];
     if(trade||kind==='income')F.push({k:'holding',l:t('Security'),t:'select',o:hs.map(h=>[String(h.id),h.name]),v:String(x.holding??one)});
     if(trade)F.push({k:'units',l:t('Units, or nominal value for bonds quoted on 100'),t:'text',mode:'decimal',v:raw(x.units),live:f=>{const h=sel(f);return h&&kind==='sell'?t('You have {u}',{u:units(h.units)}):''}},
-      {k:'price',l:kind==='opening'?t('Average purchase price'):t('Price'),t:'text',mode:'decimal',v:raw(x.price),live:f=>{const c=calc(f);return c==null?'':t('Total {a}',{a:eur(c)})}});
-    else F.unshift({k:'amount',l:t('Amount'),t:'amount',v:x.amount});
-    if(trade||kind==='income')F.push({k:'fee',l:kind==='buy'||kind==='opening'?t('Fees and accrued interest (optional)'):t('Fees (optional)'),t:'amount',v:x.fee||null,opt:1});
-    if(kind==='sell'||kind==='income')F.push({k:'tax',l:t('Taxes withheld (optional)'),t:'amount',v:x.tax||null,opt:1});
+      {k:'price',l:kind==='opening'?t('Average purchase price'):t('Price'),t:'text',mode:'decimal',v:raw(x.price&&x.fx?+(x.price/x.fx).toFixed(4):x.price),live:f=>{const c=calc(f);return [hs.some(h=>h.quoted)||FC?t('In {c}.',{c:Q(f)}):'',c==null?'':t('Total {a}',{a:M(c)})].filter(Boolean).join(' ')}});
+    else F.unshift({k:'amount',cur:FC,l:FC?t('Amount in {c}',{c:FC}):t('Amount'),t:'amount',v:x.amount});
+    if(trade&&hs.some(h=>h.quoted))F.push({k:'fx',l:t('Exchange rate (optional)'),t:'text',mode:'decimal',v:raw(x.fx),live:f=>{const h=sel(f);return h?.quoted?fxHint(h.quoted,own())+' '+t('Today {r}.',{r:ratef(h.rate)}):t('Not needed for this security.')}});
+    if(FC&&(kind==='deposit'||kind==='withdraw'))F.push({k:'home',l:t('Amount in {c} (optional)',{c:S.currency}),t:'amount',v:x.home||null,opt:1,hint:kind==='deposit'?t('What really left your bank. Leave it empty to use the rate of the day.'):t('What really reached your bank. Leave it empty to use the rate of the day.')});
+    if(trade||kind==='income')F.push({k:'fee',l:kind==='buy'||kind==='opening'?t('Fees and accrued interest (optional)'):t('Fees (optional)'),cur:FC,t:'amount',v:x.fee||null,opt:1});
+    if(kind==='sell'||kind==='income')F.push({k:'tax',l:t('Taxes withheld (optional)'),cur:FC,t:'amount',v:x.tax||null,opt:1});
     if(!o&&r.shared&&(kind==='deposit'||kind==='withdraw'))F.push({k:'account',l:kind==='deposit'?t('From the account'):t('To the account'),t:'opts',o:[...S.accounts.map(a=>[String(a.id),a.name]),['',t('None of these')]],v:'',hint:t('If you choose one, its balance changes too and the movement appears among the one-offs of the budget.')});
     F.push({k:'date',l:t('Date'),t:'date',v:x.date??W.today,min:'1970-01-01',max:W.today},{k:'note',l:t('Note (optional)'),t:'text',v:x.note});
     const last=r.values.at(-1);
     window.form({title:OP()[kind],intro:kind==='opening'?t('Securities you had before using the app: the cash does not change.'):o?.auto&&kind==='buy'?t('Recorded by itself at the market price: correct it if your broker shows a different one.'):x.date&&x.date<last.date&&!o?t('The cash does not change: you wrote it on {date}, after this movement.',{date:day(last.date)}):'',fields:F,ok:o?t('Save'):t('Add'),
-      save:async f=>{if('holding' in f)f.holding=+f.holding;if(trade){f.units=num(f.units,t('Units'));f.price=num(f.price,t('Price'))}f.account=f.account?+f.account:undefined;if(pre.plan)f.plan=pre.plan;
+      save:async f=>{if('holding' in f)f.holding=+f.holding;if(trade){f.units=num(f.units,t('Units'));f.price=num(f.price,t('Price'));f.fx=sel({holding:String(f.holding)})?.quoted&&f.fx?num(f.fx,t('Exchange rate (optional)')):null}f.account=f.account?+f.account:undefined;if(pre.plan)f.plan=pre.plan;
         await api(`/api/wealth/${r.id}/ops${o?'/'+o.id:''}`,o?'PUT':'POST',{...f,kind});await reload();return t('Saved')},
       del:o&&(async()=>{await api(`/api/wealth/${r.id}/ops/${o.id}`,'DELETE');await reload();return t('Movement deleted')})});
   }
   function planForm(r,x){
+    FC=r.portfolio.currency;
     const p=r.portfolio,src=p.sources[0];
     window.form({title:x?t('Automatic purchase'):t('New automatic purchase'),intro:t('It uses the cash of this account. If the exchange is closed it takes the first price after that.'),fields:[
       {k:'holding',l:t('Security'),t:'select',o:p.holdings.map(h=>[String(h.id),h.name+(h.symbol?'':' ('+t('price by hand')+')')]),v:String(x?.holding??p.holdings[0].id)},
-      {k:'amount',l:t('Amount per month'),t:'amount',v:x?.amount,hint:t('Fees included.')},{k:'day',l:t('Day of the purchase'),t:'number',v:x?.day??src?.day??1,hint:src?t('{name} arrives on day {d}',{name:esc(src.name),d:src.day}):''},
-      {k:'time',l:t('Time'),t:'time',v:x?.time??'15:00'},{k:'whole',l:t('Only whole units: the rest stays in the cash'),t:'check',v:x?!!x.whole:true},{k:'fee',l:t('Fees per purchase (optional)'),t:'amount',v:x?.fee||null,opt:1}],
+      {k:'amount',l:t('Amount per month'),cur:FC,t:'amount',v:x?.amount,hint:t('Fees included.')},{k:'day',l:t('Day of the purchase'),t:'number',v:x?.day??src?.day??1,hint:src?t('{name} arrives on day {d}',{name:esc(src.name),d:src.day}):''},
+      {k:'time',l:t('Time'),t:'time',v:x?.time??'15:00'},{k:'whole',l:t('Only whole units: the rest stays in the cash'),t:'check',v:x?!!x.whole:true},{k:'fee',l:t('Fees per purchase (optional)'),cur:FC,t:'amount',v:x?.fee||null,opt:1}],
       save:async f=>{f.holding=+f.holding;await api(`/api/wealth/${r.id}/plans${x?'/'+x.id:''}`,x?'PUT':'POST',f);await reload();return t('Saved')},
       del:x&&(async()=>{await api(`/api/wealth/${r.id}/plans/${x.id}`,'DELETE');await reload();return t('It will not repeat any more')}),delText:t('Stop')});
   }
   function holdingView(r,h){
+    FC=r.portfolio.currency;
     const D=$('dlg'),L=(a,b)=>`<div class="row"><span>${a}</span><span class="amt">${b}</span></div>`;
-    D.innerHTML=`<form method="dialog"><h2 id="dt">${esc(h.name)}</h2><p class="mut" style="margin:-8px 0 0">${[CLASS()[h.class],h.isin,h.symbol].filter(Boolean).map(esc).join(', ')}</p>
-      <div class="sheet">${h.units?L(h.per100?t('Nominal value'):t('Units'),units(h.units))+L(t('Average price'),price(h.average))+L(t('Paid, fees included'),eur(h.cost))+(h.price?L(t('Price of {date}',{date:day(h.priced)}),price(h.price)):'')+L(t('Value'),eur(h.value))+L(t('Gain'),gain(h.gain,h.cost)):''}${h.earned?L(t('Earned by selling'),eur(h.earned)):''}${h.income?L(t('Coupons and dividends'),eur(h.income)):''}${h.coupon?L(t('Coupon'),rate(h.coupon)+'%'):''}${h.maturity?L(t('Maturity'),day(h.maturity)):''}</div>
+    D.innerHTML=`<form method="dialog"><h2 id="dt">${esc(h.name)}</h2><p class="mut" style="margin:-8px 0 0">${[CLASS()[h.class],h.isin,h.symbol,h.quoted&&t('quoted in {c}',{c:h.quoted})].filter(Boolean).map(esc).join(', ')}</p>
+      <div class="sheet">${h.units?L(h.per100?t('Nominal value'):t('Units'),units(h.units))+L(t('Average price'),pr(h.average))+L(t('Paid, fees included'),M(h.cost))+(h.price?L(t('Price of {date}',{date:day(h.priced)}),pr(h.price)):'')+L(t('Value'),M(h.value))+L(t('Gain'),gain(h.gain,h.cost))+(h.home?L(t('Value in {c}',{c:S.currency}),eur(h.home.value))+L(t('Gain in {c}',{c:S.currency}),`<span class="${color(h.home.gain)}">${plusE(h.home.gain)}</span>`)+(h.home.exchange?L(t('Of which from the exchange rate'),`<span class="${color(h.home.exchange)}">${plusE(h.home.exchange)}</span>`):''):''):''}${h.earned?L(t('Earned by selling'),M(h.earned)):''}${h.income?L(t('Coupons and dividends'),M(h.income)):''}${h.coupon?L(t('Coupon'),rate(h.coupon)+'%'):''}${h.maturity?L(t('Maturity'),day(h.maturity)):''}</div>
       <div class="acts"><button type="button" data-o="buy">${t('Buy')}</button>${h.units?`<button type="button" data-o="sell">${t('Sell')}</button><button type="button" data-o="income">${t('Coupon or dividend')}</button>`:`<button type="button" data-o="opening">${t('Already owned')}</button>`}</div>
       <div class="foot"><button value="x">${t('Close')}</button><button type="button" class="main" data-change>${t('Price and details')}</button></div></form>`;
     D.querySelectorAll('[data-o]').forEach(b=>b.onclick=()=>opForm(r,b.dataset.o,null,{holding:h.id}));
@@ -213,21 +231,23 @@ const Wealth=(()=>{
   }
   /* looking a security up, then what it is, then how much of it there is */
   function pick(){
-    const r=item(folio),D=$('dlg');
+    const r=item(folio),D=$('dlg');FC=r.portfolio.currency;
     D.innerHTML=`<form method="dialog"><h2 id="dt">${t('Add security')}</h2>${S.online?`<div class="f"><label for="q">${t('ISIN, name or symbol')}</label><div class="find"><input id="q" maxlength="60" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="IE00B4L5Y983"><button type="button" class="main" data-find>${t('Search')}</button></div><div class="hint">${t('If a bond is not found, write it by hand.')}</div></div>`:''}<div id="hits" role="status"></div><div class="foot"><button value="x">${t('Cancel')}</button><button type="button" data-hand>${t('Write it by hand')}</button></div></form>`;
     D.querySelector('[data-hand]').onclick=()=>{const q=D.querySelector('#q')?.value.trim().toUpperCase()??'';holdingForm(r,null,/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(q)?{isin:q,class:/^IT000/.test(q)?'bonds':'stocks',per100:/^IT000/.test(q)}:{class:'stocks'})};
     const q=D.querySelector('#q'),hits=D.querySelector('#hits');
     const go=async()=>{if(q.value.trim().length<2)return;hits.innerHTML=`<p class="mut">${t('Searching…')}</p>`;
-      try{const {found}=await api('/api/securities?q='+encodeURIComponent(q.value.trim()));
-        hits.innerHTML=found.length?`<div class="sheet vals">${found.map((x,i)=>`<button type="button" class="row" data-i="${i}" ${x.usable?'':'disabled style="opacity:.55"'}><b>${esc(x.name)}</b><span class="amt">${price(x.price)} ${esc(x.currency)}</span><span class="sub"><span>${esc([x.symbol,x.market].filter(Boolean).join(', '))}</span><span>${x.usable?'':t('other currency')}</span></span></button>`).join('')}</div>`:`<p>${t('Nothing found. Try the name or the symbol, or write it by hand.')}</p>`;
-        hits.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>holdingForm(r,null,found[+b.dataset.i]))}
+      try{const {found}=await api('/api/securities?q='+encodeURIComponent(q.value.trim())+'&item='+r.id);
+        hits.innerHTML=found.length?`<div class="sheet vals">${found.map((x,i)=>`<button type="button" class="row" data-i="${i}" ${x.usable?'':'disabled style="opacity:.55"'}><b>${esc(x.name)}</b><span class="amt">${price(x.price)} ${esc(x.currency)}</span><span class="sub"><span>${esc([x.symbol,x.market].filter(Boolean).join(', '))}</span><span>${!x.usable?t('other currency'):x.currency!==own()?t('converted into {c}',{c:own()}):''}</span></span></button>`).join('')}</div>`:`<p>${t('Nothing found. Try the name or the symbol, or write it by hand.')}</p>`;
+        hits.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{const x=found[+b.dataset.i];holdingForm(r,null,{...x,quoted:x.currency===own()?null:x.currency})})}
       catch(e){hits.innerHTML=`<p class="neg">${esc(e.message)}</p>`}};
     if(q){D.querySelector('[data-find]').onclick=go;q.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();go()}}}
     D.showModal();q?.focus();
   }
   function holdingForm(r,h,x){
+    FC=r.portfolio.currency;const Q=x.quoted||own();
     window.form({title:h?esc(h.name):t('New security'),fields:[{k:'name',l:t('Name'),t:'text',v:x.name},{k:'class',l:t('What is in it?'),t:'opts',o:Object.entries(CLASS()),v:x.class,hint:t('For a fund or ETF choose what it mostly invests in.')},
-      {k:'price',l:t('Price today (optional)'),t:'text',mode:'decimal',v:h?'':raw(x.price),hint:x.symbol?t('It is updated by itself: write it only to correct it.'):t('Without an exchange symbol you update it by hand.')},
+      ...(h?.used?[]:[{k:'quoted',l:t('Currency it is quoted in'),t:'select',o:[...new Set([Q,own(),S.currency,...CURRENCIES])].map(c=>[c,c]),v:Q,hint:t('If it is not {c}, prices are converted.',{c:own()})}]),
+      {k:'price',l:h?.used&&x.quoted?t('Price today in {c} (optional)',{c:Q}):t('Price today (optional)'),t:'text',mode:'decimal',v:h?'':raw(x.price),hint:x.symbol?t('It is updated by itself: write it only to correct it.'):t('Without an exchange symbol you update it by hand.')},
       {k:'per100',l:t('It is quoted on 100, like bonds'),t:'check',v:!!x.per100},{k:'isin',l:t('ISIN (optional)'),t:'text',v:x.isin},{k:'symbol',l:t('Yahoo Finance symbol (optional)'),t:'text',v:x.symbol,hint:t('For example SWDA.MI: it is used to get the prices.')},
       {k:'maturity',l:t('Maturity, for bonds (optional)'),t:'date',v:x.maturity??'',min:'1970-01-01',max:'2199-12-31'},{k:'coupon',l:t('Yearly coupon in %, for bonds (optional)'),t:'text',mode:'decimal',v:raw(x.coupon)}],ok:h?t('Save'):t('Next'),
       save:async f=>{f.price=f.price?num(f.price,t('Price')):null;f.coupon=f.coupon?num(f.coupon,t('Coupon')):null;

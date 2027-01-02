@@ -71,6 +71,7 @@ class Ledger(unittest.TestCase):
             c.execute("DELETE FROM server")
             c.execute("DELETE FROM wealth")
             c.execute("DELETE FROM wealth_months")
+            c.execute("DELETE FROM rates")
         U.FAILED.clear()
         self.cookie = None
         self.ok("/api/setup", "POST", PLAN)
@@ -1208,7 +1209,7 @@ class Ledger(unittest.TestCase):
             return self.quotes([(now, 1, 1)], "USD" if path.endswith("IWDA.L") else "EUR", 101.25)
         seen = self.market(answer)
         r = self.ok("/api/securities?q=IE00B4L5Y983")["found"]
-        self.assertEqual([(x["symbol"], x["currency"], x["usable"], x["isin"], x["class"]) for x in r], [("SWDA.MI", "EUR", True, "IE00B4L5Y983", "stocks"), ("IWDA.L", "USD", False, "IE00B4L5Y983", "stocks")])
+        self.assertEqual([(x["symbol"], x["currency"], x["usable"], x["isin"], x["class"]) for x in r], [("SWDA.MI", "EUR", True, "IE00B4L5Y983", "stocks"), ("IWDA.L", "USD", True, "IE00B4L5Y983", "stocks")])
         self.assertEqual(self.call("/api/securities?q=IE00B4L5Y983", Cookie="x=1")[0], 401)
         self.assertEqual(self.call("/api/securities?q=x")[0], 400)
         i, h = self.broker()
@@ -1220,6 +1221,94 @@ class Ledger(unittest.TestCase):
         self.ok("/api/admin/prices", "PUT", {"on": False})
         n = len(seen)
         self.assertEqual((self.call("/api/securities?q=IE00B4L5Y983")[0], self.ok("/api/prices", "POST", {})["asked"], len(seen)), (400, 0, n))
+
+    def dollars(self, rates=((1, 0.90), (5, 0.80), (10, 0.95)), prices=()):
+        """Made-up rates of January 2030, whatever is asked for; prices = {symbol: (currency, price)}"""
+        def answer(path, q):
+            symbol = path.rsplit("/", 1)[1]
+            if symbol.startswith("USDEUR"):
+                return self.quotes([(dt.datetime(2030, 1, d, 1), r, r) for d, r in rates], "EUR", rates[-1][1])
+            if symbol in dict(prices):
+                c, p = dict(prices)[symbol]
+                return self.quotes([(dt.datetime(2030, 1, 10, 12), p, p)], c, p)
+            return {}
+        return self.market(answer)
+
+    def test_account_in_dollars(self):
+        self.dollars(prices={"ACME": ("USD", 150.0), "EURO.MI": ("EUR", 19.0)})
+        i, h = self.broker(amount=0, date="2030-01-01", currency="USD")
+        self.op(i, kind="deposit", amount=100000, home=91000, date="2030-01-01")            # 1000 dollars that cost 910 euro
+        self.op(i, kind="deposit", amount=10000, date="2030-01-05")                         # 100 dollars, at the rate of the day
+        self.op(i, kind="buy", holding=h, units=5, price=100, date="2030-01-05", fee=1000)  # 510 dollars, when they were worth 408 euro
+        self.ok(f"/api/wealth/{i}/holdings/{h}", "PUT", {"name": "Acme", "class": "stocks", "symbol": "ACME"})
+        self.assertEqual(self.ok("/api/prices", "POST", {})["missing"], 0)
+        r, p = self.folio(i), self.folio(i)["portfolio"]
+        self.assertEqual((p["currency"], p["cash"], p["total"], p["rate"]), ("USD", 59000, 134000, .95))
+        self.assertEqual(r["amount"], 127300)                                               # 1340 dollars at 0.95
+        s = p["holdings"][0]
+        self.assertEqual((s["cost"], s["value"], s["gain"]), (51000, 75000, 24000))
+        self.assertEqual(s["home"], {"value": 71250, "gain": 71250 - 40800, "exchange": 51000 * 95 // 100 - 40800})
+        self.assertEqual([o["home"] for o in p["ops"] if o["kind"] == "deposit"], [8000, 91000])
+        self.assertEqual(self.wealth()["shared"]["groups"]["invested"], 127300)
+        # a European security inside it: paid in dollars
+        e = self.ok(f"/api/wealth/{i}/holdings", "POST", {"name": "Euro", "class": "stocks", "symbol": "EURO.MI", "quoted": "EUR"})["id"]
+        self.op(i, kind="buy", holding=e, units=10, price=16, date="2030-01-05")
+        self.ok("/api/prices", "POST", {})
+        s = next(x for x in self.folio(i)["portfolio"]["holdings"] if x["id"] == e)
+        self.assertEqual((s["cost"], s["value"], s["home"]), (20000, 20000, {"value": 19000, "gain": 3000, "exchange": 0}))
+        self.assertEqual(self.call("/api/settings", "PUT", {"currency": "GBP"})[0], 400)
+
+    def test_security_in_dollars_paid_in_euro(self):
+        self.dollars(prices={"ACME": ("USD", 150.0), "LON.L": ("GBp", 250.0)})
+        i, _ = self.broker(amount=100000, date="2030-01-01")
+        h = self.ok(f"/api/wealth/{i}/holdings", "POST", {"name": "Acme", "class": "stocks", "symbol": "ACME", "quoted": "USD"})["id"]
+        o = self.op(i, kind="buy", holding=h, units=5, price=100, fx=.82, date="2030-01-05", fee=500)["id"]      # the rate the broker applied
+        self.ok("/api/prices", "POST", {})
+        p = self.folio(i)["portfolio"]
+        s = next(x for x in p["holdings"] if x["id"] == h)
+        self.assertEqual((p["currency"], p["cash"], s["cost"], s["price"], s["value"]), (None, 100000 - 41500, 41500, 142.5, 71250))
+        self.assertEqual(s["home"]["gain"], 29750)
+        self.assertEqual(s["home"]["exchange"], 48080 - 41500)                     # 506.10 dollars, today and then
+        self.assertAlmostEqual(s["priced_at"], 150)
+        self.ok(f"/api/wealth/{i}/ops/{o}", "PUT", {"kind": "buy", "holding": h, "units": 5, "price": 100, "date": "2030-01-05"})      # without it, the rate of the day
+        self.assertEqual(self.folio(i)["portfolio"]["cash"], 60000)
+        self.assertEqual(MK.latest("LON.L", "GBP")[1], 2.5)                                  # pence
+        self.assertEqual(self.call(f"/api/wealth/{i}/holdings/{h}", "PUT", {"name": "Acme", "class": "stocks", "quoted": "EUR"})[0], 400)
+
+    def test_account_in_dollars_by_hand_and_by_itself(self):
+        self.market(lambda path, q: 429)
+        new = {"kind": "investment", "name": "Abroad", "shared": True, "date": "2030-01-05", "amount": 10000, "currency": "USD"}
+        self.assertEqual(self.call("/api/wealth", "POST", new)[0], 400)                      # never counted as if they were euro
+        for c in ("usd", "US$", "", 5):
+            self.assertEqual(self.call("/api/wealth", "POST", {**new, "fx": 1, "currency": c})[0], 400, c)
+        i = self.ok("/api/wealth", "POST", {**new, "fx": .5})["id"]
+        self.assertEqual(self.folio(i)["amount"], 5000)
+        bank = self.state()["accounts"][0]
+        self.op(i, kind="deposit", amount=2000, home=1100, date="2030-01-10", account=bank["id"])
+        self.assertEqual(self.state()["accounts"][0]["balance"], bank["balance"] - 1100)     # euro leave the bank, dollars arrive
+        self.assertEqual(self.folio(i)["portfolio"]["cash"], 12000)
+        fund = self.state()["fixed"][1]["id"]
+        self.ok(f"/api/fixed/{fund}", "PUT", {"name": "Fund", "amount": 10000, "day": 12, "invest": True, "target": i})
+        type(self).day = dt.date(2030, 1, 12)
+        S.automatic()
+        o = self.folio(i)["portfolio"]["ops"][0]
+        self.assertEqual((o["amount"], o["home"], o["auto"]), (20000, 10000, 1))
+        before = self.folio(i)["amount"]
+        copy = self.call("/api/backup")[1]
+        self.ok(f"/api/wealth/{i}", "DELETE")
+        with S.DB() as c:
+            c.execute("DELETE FROM rates")
+        self.ok("/api/restore?replace=1", "POST", copy)
+        r = next(r for r in self.wealth()["shared"]["rows"] if r["name"] == "Abroad")
+        self.assertEqual((r["amount"], r["portfolio"]["currency"]), (before, "USD"))
+        for q in ("UPDATE wealth SET currency='<b>'", "UPDATE rates SET rate=0", "UPDATE rates SET rate='x'", "UPDATE ops SET home=-1", "UPDATE rates SET base='../'"):
+            self.assertEqual(self.call("/api/restore?replace=1", "POST", self.tampered(q))[0], 400, q)
+
+    def test_currencies_of_others_stay_out_of_copies(self):
+        self.add_luca()
+        self.market(lambda path, q: 429)
+        self.ok("/api/wealth", "POST", {"kind": "investment", "name": "L", "shared": False, "date": "2030-01-05", "amount": 1, "currency": "CHF", "fx": 1.1}, auth="Luca:secret-luca")
+        self.assertNotIn(b"CHF", self.call("/api/backup")[1])
 
     def test_portfolio_in_copies(self):
         i, h = self.broker()
@@ -1325,7 +1414,7 @@ class Translations(unittest.TestCase):
         for f in ("app.js", "setup.js", "login.js", "wealth.js"):
             s = (APP / "static" / f).read_text()
             used |= {m.replace("\\'", "'") for m in re.findall(r"(?<![\w$.])t\('((?:[^'\\]|\\.)*)'", s)}
-        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + "".join((APP / f).read_text() for f in ("wealth.py", "drive.py", "portfolio.py", "market.py", "phone.py"))
+        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + "".join((APP / f).read_text() for f in ("wealth.py", "drive.py", "portfolio.py", "market.py", "phone.py", "exchange.py"))
         used |= set(re.findall(r'(?:UserError|Unavailable|Refused|Newer|self\.fail)\((?:\d+, )?"([^"]+)"', py)) | set(re.findall(r'(?:v_int|v_cents|v_text|v_real)\([^\n]*?, "([A-Z][^"]+)"', py))
         self.assertEqual(sorted(used - known), [])
 

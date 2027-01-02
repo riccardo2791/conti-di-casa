@@ -29,8 +29,10 @@ problems = []
 class Prices(BaseHTTPRequestHandler):
     def do_GET(self):
         now = int(time.time())
-        a = {"quotes": [{"symbol": "WRLD.MI", "longname": "World ETF", "quoteType": "ETF", "exchDisp": "Milan"}]} if "search" in self.path else \
-            {"chart": {"result": [{"meta": {"currency": "EUR", "regularMarketPrice": 110.0, "regularMarketTime": now}, "timestamp": [now], "indicators": {"quote": [{"open": [110], "close": [110]}]}}]}}
+        c, p = ("USD", 120.0) if "ACME" in self.path else ("EUR", 0.9) if "USDEUR" in self.path else ("EUR", 110.0)
+        a = {"quotes": [{"symbol": "WRLD.MI", "longname": "World ETF", "quoteType": "ETF", "exchDisp": "Milan"},
+                         {"symbol": "ACME", "longname": "Acme Inc", "quoteType": "EQUITY", "exchDisp": "New York"}]} if "search" in self.path else \
+            {"chart": {"result": [{"meta": {"currency": c, "regularMarketPrice": p, "regularMarketTime": now}, "timestamp": [now], "indicators": {"quote": [{"open": [p], "close": [p]}]}}]}}
         self.send_response(200)
         self.end_headers()
         self.wfile.write(json.dumps(a).encode())
@@ -144,6 +146,33 @@ def visit(g, lang):
     folio = next(r for r in g.evaluate("api('/api/wealth')")["shared"]["rows"] if r["name"] == f"Broker {lang}")
     check((folio["portfolio"]["cash"], folio["amount"]) == (50000, 50000 + 55000), f"{lang}, cash and securities add up")
 
+    def add(text, n, **f):
+        g.click("#add")
+        g.fill("#q", text)
+        g.click("[data-find]")
+        g.click(f'#hits [data-i="{n}"]')
+        save("a security")
+        g.wait_for_selector("#dlg [data-o=buy]")
+        picture("holding")
+        g.click("#dlg [data-o=buy]")
+        fill(**f)
+        picture("buy")
+        save("a purchase")
+    add("Acme", 1, units="2", price="100", fx="0,8")                # dollars paid with the euro of the account
+    folio = next(r for r in g.evaluate("api('/api/wealth')")["shared"]["rows"] if r["name"] == f"Broker {lang}")["portfolio"]
+    acme = next(h for h in folio["holdings"] if h["name"] == "Acme Inc")
+    check((folio["cash"], acme["cost"], acme["value"], acme["home"]["gain"], acme["home"]["exchange"]) == (34000, 16000, 21600, 5600, 2000), f"{lang}, a security in dollars in an account in euro")
+    item("investment", amount="0", name=f"Dollars {lang}", currency="USD")
+    g.click('[data-k="deposit"]')
+    fill(amount="1000", home="950")
+    picture("deposit")
+    save("a payment in two currencies")
+    add("Acme", 0, units="5", price="100")
+    picture("portfolio-dollars")
+    shown("portfolio in dollars")
+    folio = next(r for r in g.evaluate("api('/api/wealth')")["shared"]["rows"] if r["name"] == f"Dollars {lang}")
+    check((folio["portfolio"]["currency"], folio["portfolio"]["cash"], folio["portfolio"]["total"], folio["amount"]) == ("USD", 50000, 110000, 99000), f"{lang}, an account in dollars counts in euro")
+
     tab("budget")
     g.click("[data-go=admin]")
     with g.expect_file_chooser() as c:
@@ -158,6 +187,7 @@ def visit(g, lang):
               "administration": lambda: (tab("budget"), g.click("[data-go=admin]"), g.wait_for_timeout(500)),
               **{f"movements {s}": lambda s=s: (tab("movements"), g.click(f"[data-seg={s}]")) for s in ("tx", "deposits", "extras", "transfers", "moves")},
               **{f"wealth {s}": lambda s=s: (wealth(), g.click(f'[data-k="{s}"]')) for s in ("shared", "mine", "both")},
+              "portfolio in dollars": lambda: (wealth(), g.click('[data-k="shared"]'), g.click(f'button.row:has-text("Dollars {lang}")')),
               "portfolio": lambda: (wealth(), g.click('[data-k="shared"]'), g.click(f'button.row:has-text("Broker {lang}")'))}
     windows = 0
     for name, go in places.items():                 # every page, and every window that opens from it
