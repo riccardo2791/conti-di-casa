@@ -280,8 +280,11 @@ wait("Settings", 60)           # Android: this app may not install others yet
 shot("12-permission")
 tap("Settings")
 tap("Allow from this source")
-time.sleep(1)
-adb("shell", "input", "keyevent", "BACK")
+for _ in range(5):           # the settings page may miss the first one
+    time.sleep(2)
+    if "Allow from this source" not in screen():
+        break
+    adb("shell", "input", "keyevent", "BACK")
 wait("Do you want to update this app?")
 shot("13-confirm")
 tap("Update")
