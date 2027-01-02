@@ -100,7 +100,7 @@ def read(path):
         made = {r[0]: str(r[1]).upper() for r in src.execute("SELECT name,sql FROM sqlite_master WHERE type='table'")}
         need(NEEDED <= set(made) and not any("VIRTUAL" in made[t].split("(")[0] for t in ORDER if t in made))
         need(src.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
-        found = {}
+        found = {"version": src.execute("PRAGMA user_version").fetchone()[0]}
         for t in ORDER + ("users",):
             if t in made:
                 names = list(columns(src, t))
@@ -111,6 +111,13 @@ def read(path):
         return found
     finally:
         src.close()
+
+
+def has_accounts(found):
+    """Somebody could sign in after restoring it."""
+    names, rows = found.get("users", ([], []))
+    people = [dict(zip(names, r)) for r in rows]
+    return any(p.get("status") == "active" and p.get("password") for p in people)
 
 
 def write(con, found, accounts):
@@ -172,8 +179,8 @@ def write_wealth(con, found, me, today):
         if v["item"] in new:
             amount, rate, payment = (value("wealth_values", k, t, v[k]) for k, t in (("amount", "INTEGER"), ("rate", "REAL"), ("payment", "INTEGER")))
             need(amount is not None and amount >= 0 and 0 <= rate <= 50 and payment >= 0 and date(v["date"]) <= today.isoformat())
-            con.execute("INSERT INTO wealth_values VALUES(?,?,?,?,?)", (new[v["item"]], date(v["date"]), amount, rate, payment))
+            con.execute("INSERT INTO wealth_values(item,date,amount,rate,payment) VALUES(?,?,?,?,?)", (new[v["item"]], date(v["date"]), amount, rate, payment))
             full[v["item"]] = full.get(v["item"]) or bool(payment)
     need(set(full) == set(new) and all(r["day"] or not full[r["id"]] for r, _ in take))      # every item has a value, and its day if it has instalments
     for m in totals:
-        con.execute("INSERT INTO wealth_months VALUES(?,?)", (month(m["month"]), value("wealth_months", "accounts", "INTEGER", m["accounts"])))
+        con.execute("INSERT INTO wealth_months(month,accounts) VALUES(?,?)", (month(m["month"]), value("wealth_months", "accounts", "INTEGER", m["accounts"])))

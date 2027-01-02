@@ -45,7 +45,7 @@ let asked=false,S=null,view='today',year=null,seg='tx',mon=null,fcat='',acat='';
 async function api(path,method='GET',body,raw){
   let r;
   try{r=await fetch(path,{method,headers:body&&!raw?{'Content-Type':'application/json'}:{},body:raw?body:body?JSON.stringify(body):undefined,credentials:'same-origin'})}
-  catch{throw new Error(t('The server is not answering. Check the network and try again: nothing has been lost.'))}
+  catch{throw Object.assign(new Error(t('The server is not answering. Check the network and try again: nothing has been lost.')),{offline:true})}
   const j=await r.json().catch(()=>({}));
   if(r.status===401){S=null;Wealth.forget();Login.open(j);throw Object.assign(new Error(t('Sign in again.')),{login:true})}
   if(!r.ok){const p={...(j.params||{})};if(p.what)p.what=t(p.what);if(p.month)p.month=mname(p.month);throw new Error(j.error?t(j.error,p):t('Error {code}',{code:r.status}))}
@@ -57,7 +57,7 @@ async function load(){
   catch(e){if(!e.login)alertBox(e.message)}
 }
 let Admin=null;
-async function loadAdmin(){try{Admin=await api('/api/admin/mail');if(view==='admin')render()}catch(e){if(!e.login)alertBox(e.message)}}
+async function loadAdmin(){try{const [m,c]=await Promise.all([api('/api/admin/mail'),api('/api/admin/copies')]);Admin={...m,...c};if(view==='admin')render()}catch(e){if(!e.login)alertBox(e.message)}}
 const alertBox=m=>{$('alert').innerHTML=`<div class="note bad">${esc(m)}</div>`;scrollTo(0,0)};
 function toast(m){const b=$('toast');b.textContent=m;b.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>b.classList.remove('on'),3500)}
 const cat=id=>S.cats.find(c=>c.id===id)||{name:'?'};
@@ -98,7 +98,7 @@ today(){
   const wait=S.real_today<S.today?`<div class="note">${t('The budget starts in {month}. Until then you see the situation on its first day.',{month:mname(S.start)})}</div>`:'';
   const chk=Math.abs(b.check)>=100?`<button class="row sheet" data-go="accounts" style="margin-top:12px"><b>${t('To reconcile')}</b><span class="amt neg">${eur(b.check)}</span><span class="sub">${b.check<0?t('There is less money in the accounts than expected: an expense is missing or a balance is old.'):t('There is more money in the accounts than expected: a deposit is missing or a balance is old.')}</span></button>`:'';
   const asks=S.users.filter(u=>u.status==='pending');
-  return `${asks.length?`<div class="sheet" style="margin-bottom:12px">${asks.map(ask).join('')}</div>`:''}${wait}<section class="sheet day">
+  return `${asks.length?`<div class="sheet" style="margin-bottom:12px">${asks.map(ask).join('')}</div>`:''}${S.backup_problem?`<button class="note bad" data-go="admin" style="display:block;width:100%;text-align:left;margin-bottom:12px">${t('The copies on Google Drive are not being made: open Administration.')}</button>`:''}${wait}<section class="sheet day">
     <div><div class="mut small">${core.length?t('Everyday spending, as of today'):t('Everyday spending')}</div><div class="big ${cls(b.core)}">${core.length?eur(b.core):'–'}</div><div class="mut small">${core.length?core.map(c=>esc(c.name)).join(', '):t('Choose its categories in Budget')}</div></div>
     <div><div class="mut small">${t('All categories')}</div><div class="mid ${cls(b.residuals)}">${eur(b.residuals)}</div>${S.cats.some(c=>c.fund)?`<div class="mut small">${t('Without funds')} <span class="${cls(nofund)}">${eur(nofund)}</span></div>`:''}</div></section>${chk}
   <h2>${mname(S.month)}</h2>
@@ -172,7 +172,7 @@ budget(){
   <h2>${t('Plan for {year}',{year:S.year})}</h2><div class="sheet">${R(t('Paid into the shared account'),a.common)}${a.bonus?R(t('Other income'),a.bonus):''}${R(t('Budget and fixed costs'),-a.plan_total)}
   ${SUM(t('Left over'),a.margin)}${a.invest?R(t('Investments'),a.invest)+SUM(t('Savings'),a.saving):''}${a.personal?R(t('Salaries that stay personal'),a.personal):''}</div>
   <h2>${t('Settings')}</h2><div class="sheet"><button class="row" data-act="settings"><b>${t('General')}</b><span class="amt">${S.currency}</span><span class="sub">${t('Language, currency, goal, first month, starting savings')}</span></button>
-  ${S.admin?`<button class="row" data-go="admin"><b>${t('Administration')}</b><span class="amt small">${S.mail?'':t('To set up')}</span><span class="sub">${t('Emails and administrators of this server')}</span></button>`:''}
+  ${S.admin?`<button class="row" data-go="admin"><b>${t('Administration')}</b><span class="amt small">${S.mail?'':t('To set up')}</span><span class="sub">${t('Emails, backups and administrators of this server')}</span></button>`:''}
 </div>
   <h2>${t('Access')}</h2><div class="sheet"><button class="row" data-act="me"><b>${esc(S.me)}</b><span class="amt small">${t('It is you')}</span><span class="sub"><span>${esc(S.email||t('Add your email'))}</span><span>${t('Email and password')}</span></span></button>
   ${S.users.filter(u=>u.name!==S.me).map(u=>u.status==='pending'?ask(u):`<div class="row"><b>${esc(u.name)}</b>${u.status==='new'?`<button class="danger small" data-refuse="${u.id}">${t('Remove')}</button><span class="sub">${t('Chooses email and password at the first sign-in')}</span>`:''}</div>`).join('')}</div>
@@ -187,9 +187,28 @@ admin(){
   <div class="sheet">${!Admin?`<div class="pad mut">${t('Loading…')}</div>`:on?`<div class="row"><span>${t('Mail server')}</span><span class="amt">${esc(m.host)}</span></div><div class="row"><span>${t('Port')}</span><span class="amt">${m.port}</span></div>${m.user?`<div class="row"><span>${t('User')}</span><span class="amt">${esc(m.user)}</span></div>`:''}<div class="row"><span>${t('Sender')}</span><span class="amt">${esc(m.from||m.user)}</span></div><div class="row"><span>${t('Password')}</span><span class="amt">${m.has_password?t('Set'):t('None')}</span></div>`:`<div class="pad">${t('Not set up yet.')}</div>`}</div>
   ${m.source==='server'?`<p class="small mut">${t('These come from the variables of the server. What you write here takes their place.')}</p>`:''}
   <div class="acts"><button class="${on?'':'main'}" data-act="mail">${on?t('Change'):t('Set up emails')}</button>${on?`<button data-act="mailtest">${t('Send me a test email')}</button>`:''}${m.source==='app'?`<button class="danger" data-act="nomail">${t('Remove')}</button>`:''}</div>
+  ${Admin?backups(Admin):''}
   <h2>${t('Administrators')}</h2><p class="small mut">${t('Only they see this page.')}</p>
   <div class="sheet">${act.map(u=>`<label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-admin="${u.id}" ${u.admin?'checked':''}><b>${esc(u.name)}</b>${u.name===S.me?`<span class="tag">${t('It is you')}</span>`:''}</label>`).join('')}</div>`;
 }};
+const when=s=>new Intl.DateTimeFormat(LOCALE(),{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(s*1000));
+const size=n=>n>1e6?nf.format(n/1e6)+' MB':nf0.format(Math.max(1,n/1e3))+' kB';
+function copyName(n){
+  const v=n.match(/^before-v([\d.]+)-\d/);
+  return v?t('Before version {v}',{v:v[1]}):n.startsWith('before-restore')?t('Before a restore'):n.startsWith('before-reset')?t('Before starting over'):/^conti-\d{4}-/.test(n)?t('Copy of the day'):n;
+}
+function backups({drive:d,copies:c}){
+  return `<h2>${t('Full copy')}</h2><p class="small mut">${t('Everything of everybody: budget, wealth, personal items of each user and accounts. Keep it in a safe place.')}</p>
+  <div class="acts"><button class="main" data-act="fullcopy">${t('Download everything')}</button><button data-act="fullrestore">${t('Load a full copy')}</button></div>
+  <details class="sheet" style="margin-top:12px"><summary>${t('Copies on the server')}</summary>${c.map(x=>`<div class="row"><b>${esc(copyName(x.name))}</b><span class="amt small">${size(x.size)}</span><span class="sub">${when(x.at)}</span><div class="acts" style="margin-top:6px"><button data-copy="${esc(x.name)}">${t('Download')}</button><button data-back="${esc(x.name)}">${t('Restore')}</button></div></div>`).join('')}</details>
+  <p class="small mut">${t('Before a new version opens the data for the first time, a copy is kept here.')}</p>
+  <h2>${t('Backup on Google Drive')}</h2>
+  ${d.on?`<div class="sheet"><div class="row"><span>${t('Last copy')}</span><span class="amt">${d.last?when(d.last):t('None yet')}</span></div><div class="row"><span>${t('Every evening at')}</span><span class="amt">${d.time}</span></div><div class="row"><span>${t('Folder on the Drive')}</span><span class="amt">${esc(d.folder)}</span></div></div>
+   ${d.error?`<div class="note bad" style="margin-top:12px">${d.error==='refused'?t('Google access has expired or was removed: connect the account again'):t('The last copy did not succeed: it is tried again every half an hour.')}</div>`:''}
+   <p class="small mut">${t('The last {n} copies are kept, the older ones go to the bin of the Drive.',{n:d.keep})}</p>
+   <div class="acts"><button data-act="drivenow">${t('Copy now')}</button><button data-act="drivetime">${t('Change the time')}</button><button data-act="driveon">${t('Connect again')}</button><button class="danger" data-act="driveoff">${t('Disconnect')}</button></div>`
+  :`<div class="sheet pad"><p>${t('Every evening a full copy goes to your Google Drive. The app only sees the files it makes itself.')}</p><p class="small">${t('It is set up once, in Google Cloud:')}</p><ol class="small how"><li>${t('On console.cloud.google.com create a project and enable "Google Drive API".')}</li><li>${t('Fill in the consent screen as an external app, then publish it: it must be "In production", otherwise access expires after 7 days.')}</li><li>${t('Create an OAuth client of type "TVs and limited input devices" and copy its ID and secret.')}</li></ol><button class="main" data-act="driveon">${t('Connect Google Drive')}</button></div>`}`;
+}
 const ask=u=>`<div class="row ask"><b>${t('{name} asks to get in',{name:esc(u.name)})}</b><span class="sub">${esc(u.email||'')}</span><div class="acts" style="margin-top:6px"><button class="main" data-approve="${u.id}">${t('Let in')}</button><button data-refuse="${u.id}">${t('Refuse')}</button></div></div>`;
 const yearSel=()=>`<select id="fyear" aria-label="${t('Year')}">${S.years.map(y=>`<option ${y===S.year?'selected':''}>${y}</option>`).join('')}</select>`;
 function ago(x){if(!x)return'';const d=Math.floor((Date.now()/1000-x)/86400);return d<1?t('Checked today'):d===1?t('Checked yesterday'):t('Checked {n} days ago',{n:d})}
@@ -251,7 +270,7 @@ function form({title,intro='',fields,ok=t('Save'),save,del,delText=t('Delete')})
     if(f.t==='check')return `<label class="check"><input type="checkbox" name="${f.k}" ${f.v?'checked':''}><span>${f.l}${h}</span></label>`;
     if(f.t==='opts'||f.t==='months')return `<div class="f" role="group" aria-label="${esc(f.l)}"><div class="l">${f.l}</div><div class="opts">${f.o.map(([v,n])=>`<label><input type="${f.t==='months'?'checkbox':'radio'}" name="${f.k}" value="${esc(v)}" ${(f.t==='months'?f.v.includes(v):f.v===v)?'checked':''}><span>${esc(n)}</span></label>`).join('')}</div>${h}</div>`;
     if(f.t==='select')return `<div class="f"><label for="${id}">${f.l}</label><select id="${id}" name="${f.k}">${f.o.map(([v,n])=>`<option value="${esc(v)}" ${f.v===v?'selected':''}>${esc(n)}</option>`).join('')}</select>${h}</div>`;
-    return `<div class="f"><label for="${id}">${f.l}</label><input id="${id}" name="${f.k}" type="${{date:'date',number:'number',password:'password'}[f.t]||'text'}" ${f.t==='number'?`inputmode="decimal" step="any"`:''} ${f.t==='date'?`min="${f.min??S.start+'-01'}" max="${f.max??S.today}"`:''} ${f.list?`list="${f.list}"`:''} autocomplete="${f.ac||(f.t==='password'?'new-password':'off')}" maxlength="120" value="${esc(f.v??'')}">${h}</div>`;
+    return `<div class="f"><label for="${id}">${f.l}</label><input id="${id}" name="${f.k}" type="${{date:'date',time:'time',number:'number',password:'password'}[f.t]||'text'}" ${f.t==='number'?`inputmode="decimal" step="any"`:''} ${f.t==='date'?`min="${f.min??S.start+'-01'}" max="${f.max??S.today}"`:''} ${f.list?`list="${f.list}"`:''} autocomplete="${f.ac||(f.t==='password'?'new-password':'off')}" maxlength="120" value="${esc(f.v??'')}">${h}</div>`;
   };
   D.innerHTML=`<form method="dialog" novalidate><h2 id="dt">${title}</h2>${intro?`<p class="mut" style="margin:-8px 0 0">${intro}</p>`:''}${fields.map(F).join('')}<div class="err" role="alert"></div><div class="foot"><button type="button" data-x>${t('Cancel')}</button>${del?`<button type="button" class="danger" data-del>${delText}</button>`:''}<button type="submit" class="main">${ok}</button></div></form>`;
   const fm=D.firstChild,err=fm.querySelector('.err'),go=fm.querySelector('.main');
@@ -352,6 +371,37 @@ function mailForm(){const m=Admin?.host?Admin:{host:'smtp.gmail.com',port:587,us
    save:async o=>{await api('/api/admin/mail','PUT',o);Admin=null;return t('Saved. Now send yourself a test email')}});
 }
 function noMail(){form({title:t('Remove the email settings?'),intro:t('Whoever forgets the password will need a code created on the server.'),fields:[],ok:t('Remove'),save:async()=>{await api('/api/admin/mail','DELETE');Admin=null;return t('Removed')}})}
+/* full copies: the password is asked again, because they hold the data of everybody */
+function askPass(title,intro,ok,go,more=[]){form({title,intro,fields:[...more,{k:'password',l:t('Your password'),t:'password',ac:'current-password'}],ok,save:async o=>{const {ticket}=await api('/api/admin/ticket','POST',{password:o.password});return go(encodeURIComponent(ticket),o)}})}
+const nameQ=n=>n?'&name='+encodeURIComponent(n):'';
+function fullCopy(n){askPass(t('Download everything'),t('The file holds the data of all users, personal items included, and lets whoever has it restore them.'),t('Download'),k=>{const a=document.createElement('a');a.href='/api/admin/full-copy?t='+k+nameQ(n);a.download='';document.body.append(a);a.click();a.remove();return t('Download started')})}
+function fullRestore(file,n){
+  askPass(t('Replace everything?'),t('{file} takes the place of everything, for all users: budget, wealth, accounts and passwords. Afterwards everybody signs in again, with the password they had then. A copy of the present data stays on the server.',{file:esc(n?copyName(n):file.name)}),t('Replace'),async(k,o)=>{
+    const r=await fetch('/api/admin/restore?t='+k+nameQ(n)+(o.newer?'&newer=1':''),{method:'POST',body:file||'',credentials:'same-origin'}).catch(()=>{throw new Error(t('The server is not answering. Check the network and try again: nothing has been lost.'))});
+    const j=await r.json().catch(()=>({}));
+    if(r.status===409)throw new Error(t('This copy was made by a newer version: what this one does not know would be lost. To go on anyway tick the box above.'));
+    if(!r.ok)throw new Error(j.error?t(j.error,j.params):t('Error {code}',{code:r.status}));
+    Admin=null;Setup.clear();Wealth.forget();asked=false;view='today';year=mon=null;fcat=acat='';return t('Copy restored')},
+    [{k:'newer',l:t('Accept also a copy made by a newer version'),t:'check',v:false}]);
+}
+function pickFull(){const i=document.createElement('input');i.type='file';i.accept='.db';i.onchange=()=>{if(i.files[0])fullRestore(i.files[0])};i.click()}
+function driveForm(){const d=Admin.drive;
+  form({title:t('Connect Google Drive'),fields:[{k:'client',l:t('Client ID'),t:'text',v:d.client,hint:t('It ends with .apps.googleusercontent.com')},{k:'secret',l:t('Client secret'),t:'password',hint:d.client?t('Leave empty to keep the current one.'):''}],ok:t('Next'),
+   save:async o=>{const r=await api('/api/admin/drive/start','POST',o);setTimeout(()=>driveCode(r),50)}});
+}
+function driveCode(r){
+  const D=$('dlg');let over=false;
+  D.innerHTML=`<form method="dialog"><h2 id="dt">${t('Connect Google Drive')}</h2><p>${t('Open this page, sign in with the account where you want the copies and write the code:')}</p><div class="sheet pad" style="text-align:center"><div class="big" style="letter-spacing:.06em;user-select:all">${esc(r.code)}</div></div><a class="btn main" href="${esc(r.url)}" target="_blank" rel="noopener">${t('Open {site}',{site:esc(r.url.replace(/^https:\/\/(www\.)?/,''))})}</a><p class="mut" role="status">${t('Waiting for your confirmation…')}</p><div class="err" role="alert"></div><div class="foot"><button value="x">${t('Cancel')}</button></div></form>`;
+  D.addEventListener('close',()=>{over=true},{once:true});D.showModal();
+  const again=async()=>{if(over)return;
+    try{const x=await api('/api/admin/drive/check','POST',{});if(x.done){over=true;D.close();toast(t('Connected: the first copy is on its way'));driveNow(true);return}}
+    catch(e){if(over)return;if(e.offline){setTimeout(again,r.every*1000);return}D.querySelector('.err').textContent=e.message;D.querySelector('[role=status]').textContent='';return}
+    setTimeout(again,r.every*1000)};
+  setTimeout(again,r.every*1000);
+}
+async function driveNow(quiet){if(quiet!==true)toast(t('Copying…'));try{await api('/api/admin/drive/now','POST',{});toast(t('Copy saved on Google Drive'))}catch(e){alertBox(e.message)}await loadAdmin();await load()}
+function driveTime(){form({title:t('Change the time'),fields:[{k:'time',l:t('Every evening at'),t:'time',v:Admin.drive.time}],save:async o=>{await api('/api/admin/drive','PUT',o);Admin=null;return t('Saved')}})}
+function driveOff(){form({title:t('Disconnect Google Drive?'),intro:t('The copies already on the Drive stay there. No more will be made.'),fields:[],ok:t('Disconnect'),save:async()=>{await api('/api/admin/drive','DELETE');Admin=null;return t('Disconnected')}})}
 async function setAdmin(el){try{await api('/api/admin/users/'+el.dataset.admin,'PUT',{admin:el.checked});await load();toast(t('Saved'))}catch(e){el.checked=!el.checked;alertBox(e.message)}}
 function balanceForm(){form({title:t('Write off the difference'),intro:t('{a} will be added to or taken from the starting savings, so that the accounts reconcile again. Do it only after looking for a forgotten movement.',{a:eur(S.balance.check)}),fields:[],ok:t('Write off'),save:async()=>{await api('/api/settings','PUT',{balance_now:true});return t('The accounts reconcile')}})}
 function resetForm(){form({title:t('Delete everything and start over?'),intro:t('Budgets, movements and accounts are deleted and the setup starts again. The items of Wealth stay. A safety copy is kept in the backup folder on the server.'),fields:[{k:'sure',l:t('I want to delete everything'),t:'check',v:false}],ok:t('Delete everything'),save:async o=>{if(!o.sure)throw new Error(t('Tick the box to confirm.'));await api('/api/reset','POST',{confirm:true});Setup.clear();view='today';year=mon=null;fcat=acat='';}})}
@@ -377,7 +427,7 @@ function goBack(){
 
 /* ---------------------------------------------------------------- events */
 const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm,moves:moneyForm};
-const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mail:mailForm,nomail:noMail,mailtest:mailTest,balance:balanceForm,reset:resetForm};
+const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mail:mailForm,nomail:noMail,mailtest:mailTest,fullcopy:()=>fullCopy(),fullrestore:pickFull,driveon:driveForm,driveoff:driveOff,drivetime:driveTime,drivenow:driveNow,balance:balanceForm,reset:resetForm};
 $('nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;render();scrollTo(0,0)}};
 $('add').onclick=()=>view==='accounts'?Wealth.on?Wealth.form():accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
 $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
@@ -391,6 +441,8 @@ $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.
   else if(d.cat){acat=d.cat;view='trends';render();scrollTo(0,0)}
   else if(d.seg){seg=d.seg;render()}
   else if(d.edit)FORMS[seg](S[seg].find(x=>x.id===+d.edit));
+  else if(d.copy)fullCopy(d.copy);
+  else if(d.back)fullRestore(null,d.back);
   else if(d.acc)accForm(S.accounts.find(a=>a.id===+d.acc));
   else if(d.bcat)catForm(cat(+d.bcat));
   else if(d.fix)fixForm(S.fixed.find(f=>f.id===+d.fix));

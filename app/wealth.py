@@ -96,7 +96,7 @@ def total(accs):
 
 def remember(con, today):
     """The total of the budget accounts is written down for every month: their past balances cannot be worked out later."""
-    con.execute("INSERT OR REPLACE INTO wealth_months VALUES(?,?)", (ym(today), total(accounts(con, today))))
+    con.execute("INSERT OR REPLACE INTO wealth_months(month,accounts) VALUES(?,?)", (ym(today), total(accounts(con, today))))
 
 
 def items(con, me):
@@ -208,7 +208,7 @@ def save(con, me, i, f, v):
         if past and (past[-1]["rate"], past[-1]["payment"]) == (v["rate"], v["payment"]) \
                 and value_at(past, day, dt.date.fromisoformat(v["date"])) == v["amount"] and day == f["day"]:
             return i                    # only the description has changed: the value keeps its date
-    con.execute("INSERT OR REPLACE INTO wealth_values VALUES(?,?,?,?,?)", (i, v["date"], v["amount"], v["rate"], v["payment"]))
+    con.execute("INSERT OR REPLACE INTO wealth_values(item,date,amount,rate,payment) VALUES(?,?,?,?,?)", (i, v["date"], v["amount"], v["rate"], v["payment"]))
     return i
 
 

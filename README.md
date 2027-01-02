@@ -12,7 +12,7 @@ A shared household budget that runs on your own server. Set a monthly budget for
 - **It reconciles**: the app compares the money in your accounts with what you recorded and tells you when something is missing.
 - **Changes over time**: a new budget, rent or salary applies from the month you choose and leaves the past alone. Leftovers carry over from year to year.
 - **English and Italian**, any currency with cents, light and dark. Installs on the phone like an app.
-- **Tiny**: Python standard library and SQLite, no external dependencies, no tracking, no outside connections.
+- **Tiny**: Python standard library and SQLite, no external dependencies, no tracking. It connects to the internet only for emails and, if you set it up, for the copies on Google Drive.
 
 ## Install
 
@@ -49,7 +49,26 @@ Until the setup is complete, anyone who reaches the page can carry it out: do it
 
 *Wealth > Everything* adds up what you own and takes away what you owe: house and mortgage, savings deposits, investments, pension funds, and the accounts of the budget, which are already there. Values are written by hand, each with its date; a mortgage goes down by itself every month.
 
-Every item is **shared** or **personal**. The *Combined* view adds your part of what is shared, in equal parts among the people of the budget (50% for two). Personal items are sent only to their owner: not to the other accounts, not to administrators, and not in the copies the others download. Whoever manages the server can still read the database file and the daily copies, and can create a password code for any account.
+Every item is **shared** or **personal**. The *Combined* view adds your part of what is shared, in equal parts among the people of the budget (50% for two). Personal items are sent only to their owner: not to the other accounts, and not in the copies they download. They are part of the full copies, though, which only administrators can download. Whoever manages the server can also read the database file and create a password code for any account.
+
+## Copies and going back
+
+An administrator finds these in *Budget > Administration*. The password is asked again every time.
+
+- **Full copy.** Downloads one file with everything of everybody: budget, wealth, personal items of each user, accounts and scrambled passwords. Loading it puts everything back as it was, accounts included.
+- **Copies on the server.** One a day for 14 days, one before every restore, and one the first time a new version opens the data. They can be downloaded or restored from the same page.
+- **Google Drive.** Every evening a full copy goes to a folder of your Drive; the last 30 are kept.
+
+**Going back to an older version:** write its number in place of `latest` in the image name and redeploy, then restore the copy made before the update. This works from 2.8.1 on.
+
+**Connecting Google Drive** needs neither HTTPS nor a public address:
+
+1. On [console.cloud.google.com](https://console.cloud.google.com) create a project and enable *Google Drive API*.
+2. Fill in the consent screen as an external app and publish it, so that it is *In production*: in *Testing* access expires after 7 days.
+3. Create an OAuth client of type *TVs and limited input devices*.
+4. Write its ID and secret in the app, then type the code it shows on google.com/device.
+
+The app asks only for `drive.file`: it can see just the files it makes. Full copies are not encrypted: whoever can open that Drive can read them.
 
 ## Access and security
 
@@ -133,6 +152,7 @@ app/server.py     HTTP server, API, database
 app/ledger.py     all the maths
 app/export.py     Excel export
 app/wealth.py     shared and personal wealth
+app/drive.py      copies on Google Drive
 app/copies.py     reading a downloaded copy
 app/xlsx.py       minimal .xlsx writer
 app/users.py      accounts, sessions, forgotten passwords

@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import sqlite3
 import sys
@@ -24,6 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import copies
+import drive
 import users
 import wealth
 from export import export_xlsx
@@ -63,7 +65,7 @@ APP_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.7.1"
+VERSION = "2.8.1"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -122,6 +124,23 @@ class DB:
         self.con.close()
 
 
+def number(version):
+    """2.8.1 -> 20801: written in the database, to know which version made it."""
+    a, b, c = (int(x) for x in version.split("."))
+    return a * 10000 + b * 100 + c
+
+
+def before_update():
+    """The first time a version opens a database made by another, newer or older, it keeps a copy as it was."""
+    if not DB_PATH.exists():
+        return
+    with DB() as con:
+        made = con.execute("PRAGMA user_version").fetchone()[0]
+        used = con.execute("SELECT 1 FROM sqlite_master WHERE name='settings'").fetchone()
+    if used and made != number(VERSION):
+        safety_copy(f"before-v{VERSION}")
+
+
 def init_db():
     DATA.mkdir(parents=True, exist_ok=True)
     with DB() as con:
@@ -150,6 +169,7 @@ def init_db():
         if "admin" not in {r["name"] for r in con.execute("PRAGMA table_info(users)")}:
             con.execute("ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0")
         users.ensure_admin(con)
+        con.execute(f"PRAGMA user_version={number(VERSION)}")
 
 
 def today():
@@ -168,6 +188,10 @@ def backup(path):
     finally:
         dst.close()
         src.close()
+
+
+class Newer(UserError):
+    pass
 
 
 def safety_copy(reason):
@@ -214,18 +238,121 @@ def copy_to_download(path, me):
         con.close()
 
 
-def restore(data, me=None):
-    """Replaces the budget with a copy downloaded from the app. The accounts of this server stay as they are."""
+def full_copy():
+    """Everything of everybody, accounts and passwords (scrambled) included: only for administrators.
+
+    Sessions, codes and the settings of the server (email password, Google access) stay out: they are not needed to go back.
+    """
+    path = DATA / f".full-{threading.get_ident()}.db"
+    try:
+        backup(path)
+        con = sqlite3.connect(path)
+        try:
+            con.executescript("DELETE FROM sessions; DELETE FROM codes; DELETE FROM server;")
+            con.commit()
+            con.execute("VACUUM")
+        finally:
+            con.close()
+        return path.read_bytes()
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def clock():
+    return dt.datetime.now()
+
+
+def copy_to_drive():
+    """One copy on Google Drive now. The outcome is written down, good or bad."""
+    with DB() as con:
+        s = drive.load(con)
+    if not s.get("refresh"):
+        raise UserError("Google Drive is not connected")
+    try:
+        where = drive.upload(s, full_copy(), f"conti-completo-{clock().strftime('%Y-%m-%d-%H%M')}.db")
+    except Exception as e:
+        with LOCK, DB() as con:
+            if drive.load(con).get("refresh") == s["refresh"]:
+                drive.put(con, error="refused" if isinstance(e, drive.Refused) else "failed", retry=clock().timestamp() + 1800)
+        raise
+    with LOCK, DB() as con:
+        if drive.load(con).get("refresh") == s["refresh"]:          # not disconnected meanwhile
+            drive.put(con, last=clock().timestamp(), folder=where, error=None, retry=None)
+
+
+def evening_copy():
+    while True:
+        try:
+            with DB() as con:
+                todo = drive.due(drive.load(con), clock())
+            if todo:
+                copy_to_drive()
+        except Exception as e:
+            print("DRIVE ERROR", repr(e), flush=True)
+        time.sleep(60)
+
+
+TICKETS = {}        # given after writing the password again: {ticket: (account, end)}
+
+
+def ticket(con, user, password):
+    """Full copies hold the data of everybody: an open phone is not enough to take them."""
+    key = ("user", user["id"])
+    users.slow_down(key)
+    if not users.matches(password, con.execute("SELECT password FROM users WHERE id=?", (user["id"],)).fetchone()["password"]):
+        users.failed(key)
+        raise UserError("The password is wrong")
+    for t in [t for t, (_, end) in TICKETS.items() if end < time.time()]:
+        del TICKETS[t]
+    t = secrets.token_urlsafe(24)
+    TICKETS[t] = user["id"], time.time() + 300
+    return t
+
+
+def check_ticket(user, t):
+    who, end = TICKETS.get(t or "", (None, 0))
+    if who != user["id"] or end < time.time():
+        raise UserError("Write your password again")
+
+
+def server_copies():
+    """The copies kept on the server, newest first."""
+    found = []
+    for f in (DATA / "backup").glob("*.db"):
+        if re.fullmatch(r"[A-Za-z0-9._-]+", f.name):
+            st = f.stat()
+            found.append({"name": f.name, "size": st.st_size, "at": st.st_mtime})
+    return sorted(found, key=lambda f: -f["at"])
+
+
+def server_copy(name):
+    if name not in {f["name"] for f in server_copies()}:
+        raise UserError("This copy is no longer there: reload the page")
+    return (DATA / "backup" / name).read_bytes()
+
+
+def restore(data, me=None, full=False, newer=False):
+    """Replaces the budget with a copy downloaded from the app. The accounts of this server stay as they are.
+
+    full: a complete copy takes the place of everything, accounts included, whatever version made it.
+    """
     tmp = DATA / f".restore-{threading.get_ident()}.db"
     try:
         tmp.write_bytes(data)
         found = copies.read(tmp)
+        if full and not copies.has_accounts(found):
+            raise UserError("This is not a full copy: it has no accounts with a password")
+        if full and found["version"] > number(VERSION) and not newer:
+            raise Newer("This copy was made by a newer version")
         safety_copy("before-restore")
         with DB() as con:
             con.execute("BEGIN IMMEDIATE")
             con.execute("PRAGMA defer_foreign_keys=ON")
-            fresh = not users.anyone(con)
+            fresh = full or not users.anyone(con)
             wipe(con)
+            if full:
+                con.execute("DELETE FROM wealth")
+                con.execute("DELETE FROM wealth_months")
             if fresh:
                 con.execute("DELETE FROM users")
             copies.write(con, found, fresh)
@@ -234,7 +361,9 @@ def restore(data, me=None):
                 raise copies.Bad()
             json.dumps([state(con, None), wealth.report(con, me["id"] if me else None, today())])             # a copy that cannot be shown is not accepted
             con.commit()                             # here, so that a broken reference is caught too
-    except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, ArithmeticError, StopIteration):
+    except UserError:
+        raise
+    except (sqlite3.Error, ValueError, TypeError, AttributeError, KeyError, IndexError, ArithmeticError, StopIteration):
         raise UserError("This file is not a copy made by this app")
     finally:
         tmp.unlink(missing_ok=True)
@@ -429,7 +558,7 @@ def save_settings(con, b):
 # ---------------------------------------------------------------- state
 def state(con, user, year=None):
     s = compute(con, today(), year)
-    s.update({"me": user["name"] if user else "", "email": user["email"] or "" if user else "", "mail": users.mail_ready(con), "admin": bool(user and user["admin"]), "version": VERSION,
+    s.update({"me": user["name"] if user else "", "email": user["email"] or "" if user else "", "mail": users.mail_ready(con), "admin": bool(user and user["admin"]), "backup_problem": bool(user and user["admin"] and drive.problem(con)), "version": VERSION,
               "users": [{"id": u["id"], "name": u["name"], "status": u["status"], "admin": bool(u["admin"]), "email": u["email"] if u["status"] == "pending" else None}
                         for u in con.execute("SELECT * FROM users ORDER BY id")] if user else []})
     if s.get("empty"):
@@ -738,7 +867,7 @@ class H(BaseHTTPRequestHandler):
         if path.startswith("/api/admin/"):
             if not user["admin"]:
                 return self.fail(403, "Only an administrator can do this")
-            return self.administration(method, path, user)
+            return self.administration(method, path, user, q)
         if method == "POST" and path == "/api/restore":
             self.server.allow(self.connection, 300)          # a slow phone may need a while
             data = self.raw_body(MAX_COPY)
@@ -832,8 +961,41 @@ class H(BaseHTTPRequestHandler):
             return self.done(con)
         return enter(users.reset(con, b.get("who"), b.get("code"), b.get("password")))
 
-    def administration(self, method, path, user):
+    def administration(self, method, path, user, q):
+        if (method, path) == ("POST", "/api/admin/restore"):
+            check_ticket(user, q.get("t"))
+            self.server.allow(self.connection, 300)
+            data = self.raw_body(MAX_COPY)
+            if q.get("name"):
+                data = server_copy(q["name"])
+            with LOCK:
+                restore(data, user, full=True, newer=q.get("newer") == "1")
+            TICKETS.clear()
+            return self.send(200, {"ok": True})
         b = self.body()
+        if method == "POST" and path.startswith("/api/admin/drive/"):       # these talk to Google: not while holding the lock
+            self.server.allow(self.connection, 300)
+            if path.endswith("/start"):
+                with DB() as con:
+                    old = drive.load(con)
+                secret = b.get("secret") or (old.get("secret") if b.get("client") == old.get("client") else "")
+                return self.send(200, drive.start(b.get("client"), secret))
+            if path.endswith("/check"):
+                got = drive.check()
+                if got:
+                    with LOCK, DB() as con:
+                        drive.put(con, **got, last=None, error=None, retry=None, folder=None, since=clock().timestamp())
+                return self.send(200, {"ok": True, "done": bool(got)})
+            if path.endswith("/now"):
+                copy_to_drive()
+                return self.send(200, {"ok": True})
+        if (method, path) == ("DELETE", "/api/admin/drive"):
+            with LOCK, DB() as con:
+                old = drive.load(con).get("refresh")
+                drive.put(con, **dict.fromkeys(drive.load(con)))
+            if old:
+                drive.revoke(old)
+            return self.send(200, {"ok": True})
         if (method, path) == ("POST", "/api/admin/mail-test"):       # sending takes time: not while holding the lock
             with DB() as con:
                 ready, smtp = users.mail_ready(con), users.mail_settings(con)
@@ -852,6 +1014,11 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/admin/mail" and method in ("PUT", "DELETE"):
                 users.save_mail(con, b) if method == "PUT" else users.forget_mail(con)
                 return self.done(con)
+            if (method, path) == ("PUT", "/api/admin/drive"):
+                drive.save_time(con, b.get("time"))
+                return self.done(con)
+            if (method, path) == ("POST", "/api/admin/ticket"):
+                return self.send(200, {"ticket": ticket(con, user, b.get("password"))})
             m = re.fullmatch(r"/api/admin/users/(\d+)", path)
             if m and method == "PUT":
                 users.set_admin(con, int(m.group(1)), b.get("admin") is True)
@@ -866,11 +1033,19 @@ class H(BaseHTTPRequestHandler):
             with LOCK, DB() as con:
                 wealth.remember(con, today())
                 return self.send(200, wealth.report(con, user["id"], today()))
+        if path.startswith("/api/admin/") and not user["admin"]:
+            return self.fail(403, "Only an administrator can do this")
         if path == "/api/admin/mail":
-            if not user["admin"]:
-                return self.fail(403, "Only an administrator can do this")
             with DB() as con:
                 return self.send(200, users.show_mail(con))
+        if path == "/api/admin/copies":
+            with DB() as con:
+                return self.send(200, {"drive": drive.show(con), "copies": server_copies()})
+        if path == "/api/admin/full-copy":
+            check_ticket(user, q.get("t"))
+            self.server.allow(self.connection, 300)
+            data = server_copy(q["name"]) if q.get("name") else full_copy()
+            return self.send(200, ctype="application/octet-stream", raw=data, filename=q.get("name") or f"conti-completo-{clock().strftime('%Y-%m-%d-%H%M')}.db")
         if path == "/api/export.xlsx":
             with DB() as con:
                 s = state(con, user, year)
@@ -898,7 +1073,7 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         except UserError as e:
-            self.fail(400, str(e), **e.params)
+            self.fail(409 if isinstance(e, Newer) else 400, str(e), **e.params)
         except Exception as e:
             print("ERROR", repr(e), flush=True)
             self.fail(500, "Internal error")
@@ -951,6 +1126,7 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    before_update()
     init_db()
     if len(sys.argv) == 3 and sys.argv[1] == "reset-code":      # docker exec conti python server.py reset-code NAME
         with DB() as db:
@@ -968,5 +1144,6 @@ if __name__ == "__main__":
             print(f"{account['name']} is now an administrator.")
         sys.exit()
     threading.Thread(target=daily_backup, daemon=True).start()
+    threading.Thread(target=evening_copy, daemon=True).start()
     print(f"Conti di casa {VERSION} listening on :{PORT}", flush=True)
     Server(("0.0.0.0", PORT), H).serve_forever()

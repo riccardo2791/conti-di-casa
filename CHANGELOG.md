@@ -2,7 +2,14 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.7.1 — 2027-01-01
+## v2.8.1 — 2027-01-02
+Takes the place of 2.8.0, withdrawn: investment accounts, automatic purchases and repeated moves will come back in 2.9.
+- Administrators can download a full copy of everything, accounts and personal items of every user included, and load it back
+- The copies kept on the server can be downloaded and restored from the app
+- Every evening a full copy can go to Google Drive
+- The first time a version opens data made by another, a copy is kept before anything changes: it is how to go back
+
+## v2.7.1 — 2027-01-01 (`2.7.1`)
 - The *Accounts* section is now called *Wealth*, with *Accounts* and *Everything* inside
 
 ## v2.7.0 — 2027-01-01 (`2.7.0`)

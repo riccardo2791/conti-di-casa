@@ -14,11 +14,15 @@ import unittest
 import urllib.error
 import urllib.request
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 os.environ.update(DATA_DIR=tempfile.mkdtemp())
 APP = Path(__file__).resolve().parent.parent / "app"
 sys.path.insert(0, str(APP))
+import drive as D  # noqa: E402
 import server as S  # noqa: E402
 import users as U  # noqa: E402
 
@@ -715,6 +719,222 @@ class Ledger(unittest.TestCase):
         self.assertEqual(self.wealth()["shared"]["net"], 25000000)        # starting the budget over leaves the wealth alone
 
 
+    # ------------------------------------------------ full copies
+    def admin_ticket(self, password="secret-anna", **auth):
+        return self.ok("/api/admin/ticket", "POST", {"password": password}, **auth)["ticket"]
+
+    def test_full_copy_goes_back_to_everything(self):
+        self.add_luca()
+        other = {"auth": "Luca:secret-luca"}
+        self.ok("/api/wealth", "POST", self.FUND)
+        self.ok("/api/wealth", "POST", {**self.FUND, "name": "Of Luca"}, **other)
+        self.ok("/api/wealth", "POST", self.HOUSE)
+        before = (self.state(), self.wealth()["mine"]["net"], self.wealth()["shared"]["net"], self.wealth(**other)["mine"]["net"])
+        data = self.call("/api/admin/full-copy?t=" + self.admin_ticket())[1]
+        self.assertTrue(b"Of Luca" in data and b"Secret fund" in data)
+        self.ok("/api/me", "PUT", {"email": "anna@example.com", "password": "another-one", "current": "secret-anna"})
+        self.cookie = self.cookie_of("Anna", "another-one")
+        food = self.ids()[0][0]
+        self.ok("/api/tx", "POST", {"date": "2030-01-10", "cat": food, "amount": 1250})
+        for w in self.wealth(**other)["mine"]["rows"]:
+            self.ok(f"/api/wealth/{w['id']}", "DELETE", **other)
+        self.ok("/api/wealth", "POST", self.LOAN)
+        self.ok("/api/admin/restore?t=" + self.admin_ticket("another-one"), "POST", data)
+        self.assertEqual(self.call("/api/state")[0], 401)                          # everybody signs in again...
+        self.assertEqual(self.guest("/api/login", {"who": "Anna", "password": "another-one"})[0], 400)
+        self.cookie = self.cookie_of("Anna", "secret-anna")                        # ...with the password of then
+        now = self.state()
+        self.assertEqual([now[k] for k in ("tx", "cats", "balance", "users")], [before[0][k] for k in ("tx", "cats", "balance", "users")])
+        self.assertEqual((self.wealth()["mine"]["net"], self.wealth()["shared"]["net"], self.wealth(**other)["mine"]["net"]), before[1:])
+
+    def cookie_of(self, who, password):
+        r = urllib.request.Request(f"http://127.0.0.1:{self.srv.server_port}/api/login", json.dumps({"who": who, "password": password}).encode(), method="POST")
+        with urllib.request.urlopen(r) as a:
+            return a.headers["Set-Cookie"].split(";")[0]
+
+    def test_full_copy_is_only_for_administrators(self):
+        self.add_luca()
+        other = {"auth": "Luca:secret-luca"}
+        t = self.admin_ticket()
+        for method, path in (("GET", "/api/admin/full-copy?t=" + t), ("GET", "/api/admin/copies"), ("POST", "/api/admin/ticket"), ("POST", "/api/admin/restore?t=" + t),
+                             ("POST", "/api/admin/drive/start"), ("POST", "/api/admin/drive/check"), ("POST", "/api/admin/drive/now"), ("PUT", "/api/admin/drive"), ("DELETE", "/api/admin/drive")):
+            self.assertEqual(self.call(path, method, {} if method != "GET" else None, **other)[0], 403, path)
+            self.assertEqual(self.call(path, method, {} if method != "GET" else None, Cookie="x=1")[0], 401, path)
+        self.assertEqual(self.call("/api/admin/full-copy")[0], 400)                # the password is always asked again
+        self.assertEqual(self.call("/api/admin/full-copy?t=x")[0], 400)
+        self.assertEqual(self.call("/api/admin/restore", "POST", b"x")[0], 400)
+        self.assertEqual(self.call("/api/admin/ticket", "POST", {"password": "no"})[0], 400)
+        for name in ("../conti.db", "x.db", "%2e%2e%2fconti.db", "/etc/passwd"):
+            self.assertEqual(self.call(f"/api/admin/full-copy?t={t}&name={name}")[0], 400, name)
+        self.assertEqual(self.call("/api/admin/restore?t=" + t, "POST", self.call("/api/backup")[1])[0], 400)      # the copy of one person is not enough
+        self.assertEqual(self.call("/api/state")[0], 200)
+
+    def test_full_copy_holds_no_server_secrets(self):
+        with S.DB() as c:
+            c.execute("INSERT INTO server VALUES('mail_password','hidden-mail')")
+            D.put(c, client="a", secret="hidden-secret", refresh="hidden-token")
+        data = self.call("/api/admin/full-copy?t=" + self.admin_ticket())[1]
+        self.assertFalse(any(x in data for x in (b"hidden-mail", b"hidden-secret", b"hidden-token")))
+        self.assertNotIn(b"hidden", self.call("/api/admin/copies")[1])
+        self.ok("/api/admin/restore?t=" + self.admin_ticket(), "POST", data)
+        with S.DB() as c:
+            self.assertEqual(D.load(c)["refresh"], "hidden-token")                 # those of this server stay
+
+    def test_copy_before_an_update(self):
+        folder = S.DATA / "backup"
+        old = set(folder.glob("before-v*"))
+        S.before_update()
+        self.assertEqual(set(folder.glob("before-v*")), old)                       # same version: nothing to do
+        for made in (20701, 20900):
+            with S.DB() as c:
+                c.execute(f"PRAGMA user_version={made}")
+            with mock.patch.object(S.time, "strftime", return_value=str(made)):
+                S.before_update()
+            S.init_db()
+        new = sorted(set(folder.glob("before-v*")) - old)
+        self.assertEqual(len(new), 2)
+        name = new[1].name                                                         # made by 2.9.0
+        self.assertIn(name, [c["name"] for c in self.ok("/api/admin/copies")["copies"]])
+        t = self.admin_ticket()
+        self.assertEqual(self.call(f"/api/admin/restore?t={t}&name={name}", "POST", b"")[0], 409)
+        self.assertEqual(self.call(f"/api/admin/restore?t={t}&name={new[0].name}", "POST", b"")[0], 200)
+
+    def test_database_of_a_newer_version_still_works(self):
+        with S.DB() as c:
+            c.execute("ALTER TABLE wealth_values ADD COLUMN at REAL")
+            c.execute("ALTER TABLE wealth_months ADD COLUMN other INTEGER NOT NULL DEFAULT 0")
+        try:
+            self.ok("/api/wealth", "POST", self.HOUSE)
+            self.assertEqual(self.wealth()["shared"]["groups"]["home"], 25000000)
+            self.ok("/api/admin/restore?t=" + self.admin_ticket(), "POST", self.call("/api/admin/full-copy?t=" + self.admin_ticket())[1])
+        finally:
+            with S.DB() as c:
+                c.execute("ALTER TABLE wealth_values DROP COLUMN at")
+                c.execute("ALTER TABLE wealth_months DROP COLUMN other")
+
+    # ------------------------------------------------ Google Drive, with a pretend Google
+    def google(self):
+        g = type("G", (), {})()
+        g.files, g.allowed, g.refuse, g.full, g.log = {}, False, False, False, []
+
+        class M(BaseHTTPRequestHandler):
+            def reply(self, code, obj, **h):
+                self.send_response(code)
+                for k, v in h.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(json.dumps(obj).encode())
+
+            def handle_any(self):
+                u, body = urlsplit(self.path), self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                q = {k: v[0] for k, v in parse_qs(u.query).items()}
+                g.log.append((self.command, u.path))
+                if u.path == "/device/code":
+                    return self.reply(200, {"device_code": "dev", "user_code": "ABCD-EFGH", "verification_url": "https://www.google.com/device", "expires_in": 1800, "interval": 5})
+                if u.path == "/token":
+                    f = {k: v[0] for k, v in parse_qs(body.decode()).items()}
+                    if f["grant_type"] == "refresh_token":
+                        return self.reply(400, {"error": "invalid_grant"}) if g.refuse else self.reply(200, {"access_token": "acc"})
+                    return self.reply(200, {"refresh_token": "ref", "access_token": "acc", "scope": D.SCOPE}) if g.allowed else self.reply(428, {"error": "authorization_pending"})
+                if u.path == "/revoke":
+                    return self.reply(200, {})
+                if u.path.startswith("/put/") :
+                    i = u.path[5:]
+                    g.files[i]["data"] = body
+                    return self.reply(200, {"id": i, "size": str(len(body))})
+                if self.headers.get("Authorization") != "Bearer acc":
+                    return self.reply(401, {})
+                if g.full and self.command == "POST":
+                    return self.reply(403, {"error": {"message": "x", "errors": [{"reason": "storageQuotaExceeded"}]}})
+                if self.command == "GET":
+                    wanted = [(i, f) for i, f in g.files.items() if not f.get("trashed") and (("folder" in q["q"]) == (f["mimeType"].endswith("folder"))) and ("parents" not in q["q"] or f"'{f['parents'][0]}'" in q["q"])]
+                    return self.reply(200, {"files": [{"id": i, "name": f["name"]} for i, f in sorted(wanted, key=lambda x: x[1]["name"], reverse=True)]})
+                if self.command == "PATCH":
+                    g.files[u.path.rsplit("/", 1)[1]].update(json.loads(body))
+                    return self.reply(200, {})
+                i = f"file-{len(g.files):03}"
+                g.files[i] = json.loads(body)
+                return self.reply(200, {"id": i}, Location=f"{D.API}/put/{i}")
+            do_GET = do_POST = do_PUT = do_PATCH = handle_any
+
+            def log_message(self, *a):
+                pass
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), M)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        old, D.AUTH, D.API = (D.AUTH, D.API), f"http://127.0.0.1:{srv.server_port}", f"http://127.0.0.1:{srv.server_port}"
+
+        def stop():
+            D.AUTH, D.API = old
+            D.WAITING.clear()
+            srv.shutdown()
+            srv.server_close()
+        self.addCleanup(stop)
+        return g
+
+    CLIENT = {"client": "1234567890-abc.apps.googleusercontent.com", "secret": "GOCSPX-secret"}
+
+    def connect(self, g):
+        r = self.ok("/api/admin/drive/start", "POST", self.CLIENT)
+        self.assertEqual((r["code"], r["url"]), ("ABCD-EFGH", "https://www.google.com/device"))
+        self.assertFalse(self.ok("/api/admin/drive/check", "POST", {})["done"])
+        g.allowed = True
+        D.WAITING["next"] = 0
+        self.assertTrue(self.ok("/api/admin/drive/check", "POST", {})["done"])
+
+    def test_drive_copies(self):
+        g = self.google()
+        for bad in ({"client": "x"}, {"secret": ""}, {"client": "https://evil.example/.apps.googleusercontent.com"}):
+            self.assertEqual(self.call("/api/admin/drive/start", "POST", {**self.CLIENT, **bad})[0], 400, bad)
+        self.assertEqual(self.call("/api/admin/drive/now", "POST", {})[0], 400)
+        self.connect(g)
+        self.ok("/api/admin/drive/now", "POST", {})
+        folder = next(i for i, f in g.files.items() if f["mimeType"].endswith("folder"))
+        copy = next(f for f in g.files.values() if "data" in f)
+        self.assertEqual((g.files[folder]["name"], copy["parents"]), ("Conti di casa", [folder]))
+        self.ok("/api/admin/restore?t=" + self.admin_ticket(), "POST", copy["data"])       # what is on the Drive can be loaded back
+        self.cookie = self.cookie_of("Anna", "secret-anna")
+        g.files["mine"] = {"name": "holiday.db", "mimeType": "x", "parents": [folder]}
+        for n in range(35):
+            g.files[f"old-{n:03}"] = {"name": f"conti-completo-2029-01-{n % 28 + 1:02}-{n:04}.db", "mimeType": "x", "parents": [folder]}
+        self.ok("/api/admin/drive/now", "POST", {})
+        kept = [f["name"] for f in g.files.values() if not f.get("trashed") and f["name"].startswith("conti-completo")]
+        self.assertEqual(len(kept), D.KEEP)
+        self.assertFalse(g.files["mine"].get("trashed"))
+        self.assertEqual(sum(f["mimeType"].endswith("folder") for f in g.files.values()), 1)
+        self.ok("/api/admin/drive", "DELETE")
+        self.assertIn(("POST", "/revoke"), g.log)
+        with S.DB() as c:
+            self.assertEqual(D.load(c), {})
+
+    def test_drive_troubles(self):
+        g = self.google()
+        self.connect(g)
+        g.full = True
+        self.assertIn("no space", json.loads(self.call("/api/admin/drive/now", "POST", {})[1])["error"])
+        d = self.ok("/api/admin/copies")["drive"]
+        self.assertEqual((d["error"], d["last"], self.state()["backup_problem"]), ("failed", None, False))       # only just connected
+        g.full, g.refuse = False, True
+        self.assertIn("connect the account again", json.loads(self.call("/api/admin/drive/now", "POST", {})[1])["error"])
+        self.assertTrue(self.state()["backup_problem"])
+        g.refuse = False
+        self.ok("/api/admin/drive/now", "POST", {})
+        self.assertFalse(self.state()["backup_problem"])
+
+    def test_when_a_copy_is_due(self):
+        at = lambda d, h, m=0: dt.datetime(2030, 1, d, h, m)
+        s = {"refresh": "x", "time": "23:00"}
+        self.assertFalse(D.due({}, at(10, 12)))
+        self.assertTrue(D.due(s, at(10, 12)))                                       # never done
+        s["last"] = str(at(9, 23, 1).timestamp())
+        self.assertFalse(D.due(s, at(10, 22, 59)))
+        self.assertTrue(D.due(s, at(10, 23)))
+        self.assertTrue(D.due(s, at(11, 8)))                                        # the server was off in the evening
+        self.assertFalse(D.due({**s, "retry": str(at(10, 23, 30).timestamp())}, at(10, 23, 10)))
+        self.assertEqual(self.call("/api/admin/drive", "PUT", {"time": "25:00"})[0], 400)
+        self.ok("/api/admin/drive", "PUT", {"time": "21:30"})
+        self.assertEqual(self.ok("/api/admin/copies")["drive"]["time"], "21:30")
+
+
 class Translations(unittest.TestCase):
     def test_every_text_is_translated(self):
         js = (APP / "static" / "i18n.js").read_text()
@@ -723,8 +943,8 @@ class Translations(unittest.TestCase):
         for f in ("app.js", "setup.js", "login.js", "wealth.js"):
             s = (APP / "static" / f).read_text()
             used |= {m.replace("\\'", "'") for m in re.findall(r"(?<![\w$.])t\('((?:[^'\\]|\\.)*)'", s)}
-        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + (APP / "wealth.py").read_text()
-        used |= set(re.findall(r'(?:UserError|self\.fail)\((?:\d+, )?"([^"]+)"', py)) | set(re.findall(r'(?:v_int|v_cents|v_text)\([^\n]*?, "([A-Z][^"]+)"', py))
+        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + (APP / "wealth.py").read_text() + (APP / "drive.py").read_text()
+        used |= set(re.findall(r'(?:UserError|Refused|Newer|self\.fail)\((?:\d+, )?"([^"]+)"', py)) | set(re.findall(r'(?:v_int|v_cents|v_text)\([^\n]*?, "([A-Z][^"]+)"', py))
         self.assertEqual(sorted(used - known), [])
 
 

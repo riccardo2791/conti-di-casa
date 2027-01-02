@@ -35,7 +35,7 @@ const Wealth=(()=>{
     if(!W)return `<div class="sheet pad mut">${t('Loading…')}</div>`;
     const v=W[scope],G=GROUP(),c=v.change;
     let h=`<div class="seg">${Object.entries(SCOPE()).map(([k,n])=>`<button data-w="scope" data-k="${k}" aria-pressed="${scope===k}">${n}</button>`).join('')}</div>`;
-    const what=scope==='shared'?t('House, accounts and investments you have together, counted in full.'):scope==='mine'?t('Only you see these items: the other users of the app do not.'):W.share<100?t('What is yours, plus {p} of what is shared.',{p:pct()}):t('What is yours, plus what is shared.');
+    const what=scope==='shared'?t('House, accounts and investments you have together, counted in full.'):scope==='mine'?t('Only you see these items in the app. They are part of the full copies an administrator can download.'):W.share<100?t('What is yours, plus {p} of what is shared.',{p:pct()}):t('What is yours, plus what is shared.');
     h+=`<section class="sheet day"><div><div class="mut small">${t('Net wealth')}</div><div class="big ${cls(v.net)}">${eur0(v.net)}</div>${scope==='both'?`<div class="mut small">${t('Yours {a}, shared part {b}',{a:eur0(v.own),b:eur0(v.part)})}</div>`:''}</div>
       <div><div class="mut small">${t('Available at once')}</div><div class="mid ${cls(v.groups.available)}">${eur0(v.groups.available)}</div>${v.emergency?`<div class="mut small">${t('Emergency fund {a}',{a:eur0(v.emergency)})}</div>`:''}</div></section>
       <p class="small mut">${what}</p>`;
