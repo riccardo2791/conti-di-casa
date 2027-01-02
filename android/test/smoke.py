@@ -84,6 +84,8 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8087/api/setup",
     "people": [{"name": "Anna", "salary": 200000}], "fixed": [], "accounts": [{"name": "Bank", "kind": "account", "balance": 100000}],
     "categories": [{"name": "Groceries", "budget": 40000, "core": True}, {"name": "Holidays", "budget": 10000, "fund": True}]}).encode()))
 
+adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")      # a slow launcher must not cover the app
+time.sleep(20)
 for apk in ("conti-test.apk", "faketailscale-test.apk"):
     print(adb("install", "-r", os.path.join(ROOT, "android", "out", apk)))
 start()
