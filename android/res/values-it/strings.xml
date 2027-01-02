@@ -43,8 +43,8 @@
     <string name="settings_text">Server: %1$s\n\nVersione %2$s\n\n%3$s</string>
     <string name="back_to_page">Indietro</string>
     <string name="update_title">È disponibile la versione %1$s</string>
-    <string name="update_text">Android ti chiederà conferma. Indirizzo e accesso restano salvati.</string>
-    <string name="update_first">Android ti chiederà conferma. La prima volta chiede anche di consentire a Conti di casa di installare app: attiva il permesso e torna indietro. Indirizzo e accesso restano salvati.</string>
+    <string name="update_text">L\'app salva %1$s in Download e apre la cartella: lì tocca il file e conferma. Indirizzo e accesso restano salvati.</string>
+    <string name="update_saved">Salvata in Download: tocca %1$s per installarla.</string>
     <string name="update_yes">Aggiorna</string>
     <string name="update_later">Più tardi</string>
     <string name="update_loading">Scarico la nuova versione…</string>

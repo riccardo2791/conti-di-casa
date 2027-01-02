@@ -44,8 +44,8 @@
     <string name="settings_text">Server: %1$s\n\nVersion %2$s\n\n%3$s</string>
     <string name="back_to_page">Back</string>
     <string name="update_title">Version %1$s is available</string>
-    <string name="update_text">Android will ask you to confirm. Address and sign-in stay as they are.</string>
-    <string name="update_first">Android will ask you to confirm. The first time it also asks to let Conti di casa install apps: allow it and come back. Address and sign-in stay as they are.</string>
+    <string name="update_text">The app saves %1$s in Downloads and opens that folder: tap the file there and confirm. Address and sign-in stay as they are.</string>
+    <string name="update_saved">Saved in Downloads: tap %1$s to install it.</string>
     <string name="update_yes">Update</string>
     <string name="update_later">Later</string>
     <string name="update_loading">Downloading the new version…</string>

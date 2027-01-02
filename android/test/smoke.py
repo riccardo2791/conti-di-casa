@@ -256,6 +256,8 @@ def notices():
 
 
 was = version()
+if "REQUEST_INSTALL_PACKAGES" in adb("shell", "dumpsys", "package", APP):
+    raise SystemExit("Play Protect stops apps that can install others")
 with open(os.path.join(ROOT, "android", "out", "newer-test.apk"), "rb") as f:
     newer = f.read()
 cookie = api("/api/login", {"who": "Anna", "password": "secret-anna"})[1]
@@ -278,15 +280,21 @@ step("new version: found with the app closed, and a notice")
 wait("Later")
 shot("11-update")
 tap("Update")
-wait("Settings", 60)           # Android: this app may not install others yet
-shot("12-permission")
-tap("Settings")
-tap("Allow from this source")
-for _ in range(5):           # the settings page may miss the first one
-    time.sleep(2)
-    if "Allow from this source" not in screen():
-        break
-    adb("shell", "input", "keyevent", "BACK")
+wait("conti-di-casa-9.9.9.apk", 60)
+time.sleep(5)                  # the message at the bottom goes away
+shot("12-downloads")
+if "conti-di-casa-9.9.9.apk" not in adb("shell", "ls", "/sdcard/Download"):
+    raise SystemExit("the new version is not in Downloads")
+tap("conti-di-casa-9.9.9.apk")
+time.sleep(5)
+if 'text="Settings"' in screen():        # Android: the file manager may not install apps yet
+    tap("Settings")
+    tap("Allow from this source")
+    for _ in range(5):           # the settings page may miss the first one
+        time.sleep(2)
+        if "Allow from this source" not in screen():
+            break
+        adb("shell", "input", "keyevent", "BACK")
 wait("Do you want to update this app?")
 shot("13-confirm")
 tap("Update")

@@ -7,13 +7,16 @@ import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
-import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.webkit.CookieManager;
 
 import org.json.JSONObject;
@@ -100,33 +103,31 @@ final class Update {
         }
     }
 
-    /** Downloads, checks, and hands the file to Android, which asks the person (see UpdateReceiver). False if it did not work. */
-    boolean install(Context c, String server) {
+    String file() { return "conti-di-casa-" + version + ".apk"; }
+
+    /** Downloads, checks, and leaves the file in Downloads: the person opens it from there. False if it did not work. */
+    boolean save(Context c, String server) {
         File file = new File(c.getCacheDir(), "update.apk");
-        PackageInstaller installer = c.getPackageManager().getPackageInstaller();
-        int id = -1;
+        Uri kept = null;
         try {
             byte[] data = read(connect(server + "/api/app/file"), MAX);
             StringBuilder hex = new StringBuilder();
             for (byte b : MessageDigest.getInstance("SHA-256").digest(data)) hex.append(String.format("%02x", b));
-            if (!hex.toString().equals(sha)) return false;
+            if (!hex.toString().equals(sha) || !version.matches("[0-9.]+")) return false;
             try (OutputStream out = new FileOutputStream(file)) { out.write(data); }
             PackageInfo i = c.getPackageManager().getPackageArchiveInfo(file.getPath(), 0);
             if (i == null || !c.getPackageName().equals(i.packageName) || i.getLongVersionCode() <= installed(c)) return false;
-            for (PackageInstaller.SessionInfo old : installer.getMySessions()) installer.abandonSession(old.getSessionId());
-            PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-            p.setAppPackageName(c.getPackageName());
-            p.setSize(data.length);
-            id = installer.createSession(p);
-            try (PackageInstaller.Session s = installer.openSession(id)) {
-                try (OutputStream out = s.openWrite("app", 0, data.length)) { out.write(data); s.fsync(out); }
-                // Android adds the outcome to this request, so it has to be mutable; it can only reach our own receiver
-                s.commit(PendingIntent.getBroadcast(c, 0, new Intent(c, UpdateReceiver.class).setAction(OPEN),
-                        PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0)).getIntentSender());
-            }
+            // a second try takes the place of the first: the app only sees, and deletes, the files it saved itself
+            c.getContentResolver().delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, MediaStore.Downloads.DISPLAY_NAME + "=?", new String[]{file()});
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Downloads.DISPLAY_NAME, file());
+            v.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+            v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            kept = c.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+            try (OutputStream out = c.getContentResolver().openOutputStream(kept)) { out.write(data); }
             return true;
         } catch (Exception e) {
-            if (id >= 0) try { installer.abandonSession(id); } catch (RuntimeException ignored) { }
+            if (kept != null) c.getContentResolver().delete(kept, null, null);
             return false;
         } finally {
             file.delete();

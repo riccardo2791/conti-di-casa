@@ -1,13 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="io.github.riccardo2791.conti" android:versionCode="6" android:versionName="1.5.0">
+    package="io.github.riccardo2791.conti" android:versionCode="7" android:versionName="1.5.1">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- the lock with fingerprint, face or the code of the phone -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <!-- new versions come from the server: Android asks to confirm, and wants the same signature -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- new versions come from the server. The app only saves the file in Downloads: an app that installs others is stopped by Play Protect -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- lets the app know whether Tailscale is installed -->

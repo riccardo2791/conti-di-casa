@@ -3,6 +3,7 @@ package io.github.riccardo2791.conti;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.ContentValues;
@@ -314,11 +315,16 @@ public class MainActivity extends Activity {
     private void propose(String server, Update u) {
         proposing = true;
         new AlertDialog.Builder(this).setTitle(getString(R.string.update_title, u.version))
-                .setMessage(getPackageManager().canRequestPackageInstalls() ? R.string.update_text : R.string.update_first)
+                .setMessage(getString(R.string.update_text, u.file()))
                 .setPositiveButton(R.string.update_yes, (d, w) -> {
                     toast(getString(R.string.update_loading));
                     worker.execute(() -> {
-                        if (!u.install(getApplicationContext(), server)) runOnUiThread(() -> toast(getString(R.string.update_failed)));
+                        boolean done = u.save(getApplicationContext(), server);
+                        runOnUiThread(() -> {
+                            if (isDestroyed()) return;
+                            toast(getString(done ? R.string.update_saved : R.string.update_failed, u.file()));
+                            if (done) startOrToast(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS));
+                        });
                     });
                 })
                 .setNegativeButton(R.string.update_later, (d, w) -> prefs.edit().putInt("later", u.code).putLong("later_at", System.currentTimeMillis()).apply())

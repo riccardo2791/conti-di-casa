@@ -5,7 +5,8 @@ Every version has its own image, so going back is a matter of changing the tag i
 ## v2.11.0 — 2027-01-02
 - New versions of the Android app can be loaded in *Administration*: the phones find them and ask to update (from app 1.5.0 on)
 - *Administration* shows which version every phone has
-- Android app 1.5.0: tells when a new version is on the server, also with the app closed, and installs it
+- Android app 1.5.0: tells when a new version is on the server, also with the app closed, and installs it (withdrawn: blocked by Play Protect)
+- Android app 1.5.1: the new version is saved in Downloads and opened from there, without the permission to install apps
 
 ## v2.10.0 — 2027-01-02 (`2.10.0`)
 - Demo: a second container with a made-up family, to show the app around without showing one's own data (`DEMO=it` or `DEMO=en`, see `docker-compose.demo.yml`)

@@ -82,9 +82,9 @@ It has no volume: the data live in memory and go back to the start every night, 
 
 ## Updating the Android app
 
-Once version 1.5.0 is on the phones, the next ones arrive by themselves. An administrator loads the new file in *Budget > Administration > Android app*. The server refuses files that are not this app, are older, or are signed with another key. Phones look for a new version when the app is opened, and about once a day in the background if they can reach the server: they show a notice, download the file and open the confirmation of Android. The same page shows which version every phone has.
+Once version 1.5.1 is on the phones, the next ones arrive by themselves. An administrator loads the new file in *Budget > Administration > Android app*. The server refuses files that are not this app, are older, or are signed with another key. Phones look for a new version when the app is opened, and about once a day in the background if they can reach the server: they show a notice, save the file in Downloads and open that folder, where it is tapped to install it. The same page shows which version every phone has.
 
-The first time Android asks to let Conti di casa install apps. Android itself only accepts an update signed with the same key as the installed app.
+The app does not install the file by itself, because Play Protect blocks unknown apps that can install others. The first time Android asks to let the file manager install apps. It only accepts an update signed with the same key as the installed app.
 
 ## Access and security
 
