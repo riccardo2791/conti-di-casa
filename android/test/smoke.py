@@ -204,7 +204,11 @@ step("a few seconds away: no lock")
 leave(65)
 start()
 wait("Unlock Conti di casa")
-adb("shell", "input", "keyevent", "BACK")
+for _ in range(4):           # the first one may only close the keyboard of the code
+    adb("shell", "input", "keyevent", "BACK")
+    time.sleep(3)
+    if "Conti di casa is locked" in screen():
+        break
 x = wait("Conti di casa is locked")
 shot("8-locked")
 if "Groceries" in x:
