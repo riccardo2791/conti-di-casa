@@ -52,6 +52,7 @@ def wait(text, seconds=60):
             return x
         time.sleep(1)
     shot("failed")
+    print("CRASHES", adb("logcat", "-b", "crash", "-d")[-3000:])
     raise SystemExit(f"not on screen: {text}\n{re.findall(r'text=.([^\"]+)', x)}")
 
 
@@ -92,6 +93,10 @@ start()
 wait("Where is your server?")
 shot("1-address")
 for _ in range(5):           # the first start is slow: write again if the keyboard was not ready
+    if "Where is your server?" not in screen():      # the home screen of the emulator restarted and came to the front
+        print("BACK TO THE APP", adb("logcat", "-b", "crash", "-d")[-3000:])
+        start()
+        wait("Where is your server?")
     tap("Address")
     time.sleep(3)
     adb("shell", "input", "text", "10.0.2.2:8087")
