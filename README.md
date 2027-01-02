@@ -47,7 +47,7 @@ Until the setup is complete, anyone who reaches the page can carry it out: do it
 
 ## Wealth
 
-*Wealth > Everything* adds up what you own and takes away what you owe: house and mortgage, savings deposits, investments, pension funds, and the accounts of the budget, which are already there. Values are written by hand, each with its date; a mortgage goes down by itself every month.
+*Wealth > Total wealth* adds up what you own and takes away what you owe: house and mortgage, savings deposits, investments, pension funds, and the accounts of the budget, which are already there. Values are written by hand, each with its date; a mortgage goes down by itself every month.
 
 Every item is **shared** or **personal**. The *Combined* view adds your part of what is shared, in equal parts among the people of the budget (50% for two). Personal items are sent only to their owner: not to the other accounts, and not in the copies they download. They are part of the full copies, though, which only administrators can download. Whoever manages the server can also read the database file and create a password code for any account.
 

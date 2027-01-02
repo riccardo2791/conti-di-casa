@@ -2,7 +2,10 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.9.0 — 2027-01-02
+## v2.9.1 — 2027-01-02
+- Inside *Wealth* the two parts are now called *Shared cash* and *Total wealth*
+
+## v2.9.0 — 2027-01-02 (`2.9.0`)
 - Investment accounts show what is inside: cash, securities, average purchase price, gains, coupons and dividends
 - Securities can be looked up by ISIN, name or symbol, with their prices; everything can also be written by hand
 - Automatic purchases: every month, on a day and at a time, at the market price of that moment

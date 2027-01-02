@@ -12,7 +12,7 @@ const Wealth=(()=>{
     add(){folio?pick():form()},addLabel:()=>folio?t('Add security'):t('Add item')};
   const COLORS={available:'--g1',invested:'--g2',locked:'--g3',home:'--g4',other:'--g5'};
 
-  function tabs(){return `<div class="tabs"><button data-w="off" aria-pressed="${!me.on}">${t('Accounts')}</button><button data-w="on" aria-pressed="${me.on}">${t('Everything')}</button></div>`}
+  function tabs(){return `<div class="tabs"><button data-w="off" aria-pressed="${!me.on}">${t('Shared cash')}</button><button data-w="on" aria-pressed="${me.on}">${t('Total wealth')}</button></div>`}
   /* asked again every time the page is refreshed; what is already there stays on screen meanwhile */
   async function shown(){
     if(!me.on||wait){chart();return}
