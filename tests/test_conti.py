@@ -784,6 +784,54 @@ class Ledger(unittest.TestCase):
         with S.DB() as c:
             self.assertEqual(D.load(c)["refresh"], "hidden-token")                 # those of this server stay
 
+    # ------------------------------------------------ the Android app
+    def load_app(self, name, **auth):
+        data = name if isinstance(name, bytes) else (Path(__file__).parent / "apk" / f"{name}.apk").read_bytes()
+        code, a = self.call("/api/admin/app?t=" + self.admin_ticket(), "POST", data, **auth)
+        return code, json.loads(a).get("error"), data
+
+    def test_phones_get_the_loaded_app(self):
+        PHONE = {"X-Conti-Phone": "0f8fad5b-d9cb-469f-a165-70867728950e", "X-Conti-Code": "5", "X-Conti-Version": "1.4.0", "X-Conti-Model": "Pixel <b>"}
+        self.assertIsNone(json.loads(self.call("/api/app", **PHONE)[1])["app"])
+        self.assertEqual(self.call("/api/app/file")[0], 404)
+        for name in ("not-signed", b"", b"PK", b"x" * 5000, self.call("/api/admin/full-copy?t=" + self.admin_ticket())[1]):
+            self.assertEqual(self.load_app(name)[0], 400)
+        good = (Path(__file__).parent / "apk" / "number-5.apk").read_bytes()
+        for cut in range(0, len(good), 97):                                         # a damaged file is refused, never an error of the server
+            self.assertEqual(self.load_app(good[:cut])[0], 400)
+            self.assertIn(self.load_app(good[:cut] + b"\xff\xff\xff\xff" + good[cut + 4:])[0], (200, 400))
+            self.ok("/api/admin/app", "DELETE")
+        self.assertEqual(self.load_app("number-5")[0], 200)
+        self.assertIn("another key", self.load_app("other-key")[1])
+        code, _, data = self.load_app("number-6")
+        self.assertEqual(code, 200)
+        self.assertIn("newer", self.load_app("number-5")[1])
+        app = json.loads(self.call("/api/app", **PHONE)[1])["app"]
+        self.assertEqual((app["code"], app["sha"], app["size"]), (6, S.phone.hashlib.sha256(data).hexdigest(), len(data)))
+        self.assertEqual(self.call("/api/app/file")[1], data)
+        self.call("/api/app", **{**PHONE, "X-Conti-Code": "1;x"})                   # nonsense is not written down
+        a = json.loads(self.call("/api/admin/copies")[1])
+        self.assertEqual([(p["name"], p["model"], p["code"]) for p in a["phones"]], [("Anna", "Pixel <b>", 5)])
+        copy = self.call("/api/admin/full-copy?t=" + self.admin_ticket())[1]
+        self.assertNotIn(b"Pixel", copy)
+        self.ok("/api/admin/restore?t=" + self.admin_ticket(), "POST", copy)
+        self.cookie = self.cookie_of("Anna", "secret-anna")
+        self.assertEqual(json.loads(self.call("/api/app")[1])["app"]["code"], 6)    # the app stays when a copy comes back
+        self.ok("/api/admin/app", "DELETE")
+        self.assertIsNone(json.loads(self.call("/api/app")[1])["app"])
+
+    def test_only_administrators_load_the_app(self):
+        self.add_luca()
+        t = self.admin_ticket()
+        other = {"auth": "Luca:secret-luca"}
+        self.assertEqual(self.call("/api/admin/app?t=" + t, "POST", b"x", **other)[0], 403)
+        self.assertEqual(self.call("/api/admin/app", "DELETE", **other)[0], 403)
+        self.assertEqual(self.call("/api/admin/app", "POST", b"x")[0], 400)         # the password is always asked again
+        for path in ("/api/app", "/api/app/file"):
+            self.assertEqual(self.call(path, Cookie="x=1")[0], 401)
+        self.assertEqual(self.load_app("number-5")[0], 200)
+        self.assertEqual(self.call("/api/app/file", **other)[0], 200)
+
     def test_copy_before_an_update(self):
         folder = S.DATA / "backup"
         old = set(folder.glob("before-v*"))
@@ -1277,7 +1325,7 @@ class Translations(unittest.TestCase):
         for f in ("app.js", "setup.js", "login.js", "wealth.js"):
             s = (APP / "static" / f).read_text()
             used |= {m.replace("\\'", "'") for m in re.findall(r"(?<![\w$.])t\('((?:[^'\\]|\\.)*)'", s)}
-        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + "".join((APP / f).read_text() for f in ("wealth.py", "drive.py", "portfolio.py", "market.py"))
+        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + "".join((APP / f).read_text() for f in ("wealth.py", "drive.py", "portfolio.py", "market.py", "phone.py"))
         used |= set(re.findall(r'(?:UserError|Unavailable|Refused|Newer|self\.fail)\((?:\d+, )?"([^"]+)"', py)) | set(re.findall(r'(?:v_int|v_cents|v_text|v_real)\([^\n]*?, "([A-Z][^"]+)"', py))
         self.assertEqual(sorted(used - known), [])
 

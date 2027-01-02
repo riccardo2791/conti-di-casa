@@ -2,7 +2,12 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.10.0 — 2027-01-02
+## v2.11.0 — 2027-01-02
+- New versions of the Android app can be loaded in *Administration*: the phones find them and ask to update (from app 1.5.0 on)
+- *Administration* shows which version every phone has
+- Android app 1.5.0: tells when a new version is on the server, also with the app closed, and installs it
+
+## v2.10.0 — 2027-01-02 (`2.10.0`)
 - Demo: a second container with a made-up family, to show the app around without showing one's own data (`DEMO=it` or `DEMO=en`, see `docker-compose.demo.yml`)
 
 ## v2.9.1 — 2027-01-02 (`2.9.1`)

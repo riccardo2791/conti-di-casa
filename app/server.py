@@ -30,6 +30,7 @@ import copies
 import demo
 import drive
 import market
+import phone
 import portfolio
 import users
 import wealth
@@ -72,7 +73,7 @@ APP_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.10.0"
+VERSION = "2.11.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -156,6 +157,7 @@ def init_db():
         con.executescript(users.SCHEMA)
         con.executescript(wealth.SCHEMA)
         con.executescript(portfolio.SCHEMA)
+        con.executescript(phone.SCHEMA)
         # before v2.8
         for table, column in (("wealth_values", "at REAL"), ("wealth_months", "other INTEGER NOT NULL DEFAULT 0")):
             if column.split()[0] not in {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}:
@@ -343,7 +345,7 @@ def copy_to_download(path, me):
     try:
         wealth.keep_only(con, me)
         con.commit()
-        con.executescript("DELETE FROM sessions; DELETE FROM codes; DELETE FROM server; UPDATE users SET email=NULL,password=NULL,status='new',admin=0;")
+        con.executescript("DELETE FROM sessions; DELETE FROM codes; DELETE FROM phones; DELETE FROM server; UPDATE users SET email=NULL,password=NULL,status='new',admin=0;")
         con.commit()
         con.execute("VACUUM")
     finally:
@@ -360,7 +362,7 @@ def full_copy():
         backup(path)
         con = sqlite3.connect(path)
         try:
-            con.executescript("DELETE FROM sessions; DELETE FROM codes; DELETE FROM server;")
+            con.executescript("DELETE FROM sessions; DELETE FROM codes; DELETE FROM phones; DELETE FROM server;")
             con.commit()
             con.execute("VACUUM")
         finally:
@@ -1224,6 +1226,12 @@ class H(BaseHTTPRequestHandler):
                 restore(data, user, full=True, newer=q.get("newer") == "1")
             TICKETS.clear()
             return self.send(200, {"ok": True})
+        if (method, path) == ("POST", "/api/admin/app"):
+            check_ticket(user, q.get("t"))
+            self.server.allow(self.connection, 300)
+            data = self.raw_body(MAX_COPY)
+            with LOCK, DB() as con:
+                return self.done(con, version=phone.save(con, DATA, data)["version"])
         b = self.body()
         if method == "POST" and path.startswith("/api/admin/drive/"):       # these talk to Google: not while holding the lock
             self.server.allow(self.connection, 300)
@@ -1266,6 +1274,9 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/admin/mail" and method in ("PUT", "DELETE"):
                 users.save_mail(con, b) if method == "PUT" else users.forget_mail(con)
                 return self.done(con)
+            if (method, path) == ("DELETE", "/api/admin/app"):
+                phone.remove(con, DATA)
+                return self.done(con)
             if (method, path) == ("PUT", "/api/admin/drive"):
                 drive.save_time(con, b.get("time"))
                 return self.done(con)
@@ -1286,6 +1297,17 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/state":
             with DB() as con:
                 return self.send(200, state(con, user, year))
+        if path == "/api/app":                               # asked by the Android app, which says what it is in the headers
+            with LOCK, DB() as con:
+                phone.seen(con, user["id"], self.headers)
+                a = phone.current(con)
+                return self.done(con, app={k: a[k] for k in ("version", "code", "sha", "size")} if a and (DATA / phone.NAME).exists() else None)
+        if path == "/api/app/file":
+            with LOCK, DB() as con:
+                if not (phone.current(con) and (DATA / phone.NAME).exists()):
+                    return self.fail(404, "Not found")
+            self.server.allow(self.connection, 300)
+            return self.send(200, ctype="application/vnd.android.package-archive", raw=(DATA / phone.NAME).read_bytes(), filename="conti-di-casa.apk")
         if path == "/api/securities":
             text = " ".join(q.get("q", "").split())[:60]
             with DB() as con:
@@ -1307,7 +1329,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, users.show_mail(con))
         if path == "/api/admin/copies":
             with DB() as con:
-                return self.send(200, {"drive": drive.show(con), "copies": server_copies()})
+                return self.send(200, {"drive": drive.show(con), "copies": server_copies(), "app": phone.current(con), "phones": phone.phones(con)})
         if path == "/api/admin/full-copy":
             check_ticket(user, q.get("t"))
             self.server.allow(self.connection, 300)

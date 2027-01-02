@@ -189,7 +189,7 @@ admin(){
   <div class="sheet">${!Admin?`<div class="pad mut">${t('Loading…')}</div>`:on?`<div class="row"><span>${t('Mail server')}</span><span class="amt">${esc(m.host)}</span></div><div class="row"><span>${t('Port')}</span><span class="amt">${m.port}</span></div>${m.user?`<div class="row"><span>${t('User')}</span><span class="amt">${esc(m.user)}</span></div>`:''}<div class="row"><span>${t('Sender')}</span><span class="amt">${esc(m.from||m.user)}</span></div><div class="row"><span>${t('Password')}</span><span class="amt">${m.has_password?t('Set'):t('None')}</span></div>`:`<div class="pad">${t('Not set up yet.')}</div>`}</div>
   ${m.source==='server'?`<p class="small mut">${t('These come from the variables of the server. What you write here takes their place.')}</p>`:''}
   <div class="acts"><button class="${on?'':'main'}" data-act="mail">${on?t('Change'):t('Set up emails')}</button>${on?`<button data-act="mailtest">${t('Send me a test email')}</button>`:''}${m.source==='app'?`<button class="danger" data-act="nomail">${t('Remove')}</button>`:''}</div>
-  ${Admin?backups(Admin):''}
+  ${Admin?backups(Admin)+androidApp(Admin):''}
   <h2>${t('Prices of securities')}</h2><div class="sheet"><label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-online ${S.online?'checked':''}><b>${t('Get them from the internet')}</b></label></div><p class="small mut">${t('The server asks Yahoo Finance, an unofficial source that may stop working. Only the codes of the securities are sent, never amounts or names.')}</p>
   <h2>${t('Administrators')}</h2><p class="small mut">${t('Only they see this page.')}</p>
   <div class="sheet">${act.map(u=>`<label class="row check" style="display:flex;align-items:center"><input type="checkbox" data-admin="${u.id}" ${u.admin?'checked':''}><b>${esc(u.name)}</b>${u.name===S.me?`<span class="tag">${t('It is you')}</span>`:''}</label>`).join('')}</div>`;
@@ -199,6 +199,11 @@ const size=n=>n>1e6?nf.format(n/1e6)+' MB':nf0.format(Math.max(1,n/1e3))+' kB';
 function copyName(n){
   const v=n.match(/^before-v([\d.]+)-\d/);
   return v?t('Before version {v}',{v:v[1]}):n.startsWith('before-restore')?t('Before a restore'):n.startsWith('before-reset')?t('Before starting over'):/^conti-\d{4}-/.test(n)?t('Copy of the day'):n;
+}
+function androidApp({app:a,phones:p}){
+  return `<h2>${t('Android app')}</h2><p class="small mut">${t('Load a new version here: the phones find it when the app is opened, or within about a day, and ask to update.')}</p>
+  <div class="sheet"><div class="row"><span>${t('Version handed out')}</span><span class="amt">${a?esc(a.version):t('None')}</span>${a?`<span class="sub">${t('Loaded on {date}',{date:when(a.at)})}</span>`:''}</div>${p.map(x=>`<div class="row"><b>${esc(x.name)}</b><span class="amt">${esc(x.version)}</span><span class="sub"><span>${esc(x.model)}, ${t('seen {date}',{date:when(x.seen)})}</span><span class="${a&&x.code<a.code?'neg':''}">${a?x.code<a.code?t('to update'):t('up to date'):''}</span></span></div>`).join('')}</div>
+  <div class="acts"><button class="${a?'':'main'}" data-act="apk">${t('Load a new version')}</button>${a?`<button class="danger" data-act="noapk">${t('Remove')}</button>`:''}</div>`;
 }
 function backups({drive:d,copies:c}){
   return `<h2>${t('Full copy')}</h2><p class="small mut">${t('Everything of everybody: budget, wealth, personal items of each user and accounts. Keep it in a safe place.')}</p>
@@ -396,6 +401,9 @@ function fullRestore(file,n){
     [{k:'newer',l:t('Accept also a copy made by a newer version'),t:'check',v:false}]);
 }
 function pickFull(){const i=document.createElement('input');i.type='file';i.accept='.db';i.onchange=()=>{if(i.files[0])fullRestore(i.files[0])};i.click()}
+function pickApk(){const i=document.createElement('input');i.type='file';i.accept='.apk,application/vnd.android.package-archive';i.onchange=()=>{const f=i.files[0];if(!f)return;
+  askPass(t('Load a new version'),t('{file} will be offered to all the phones that use the app.',{file:esc(f.name)}),t('Load'),async k=>{const r=await api('/api/admin/app?t='+k,'POST',f,true);Admin=null;return t('Version {v} is ready for the phones',{v:r.version})})};i.click()}
+function noApk(){form({title:t('Stop handing out this version?'),intro:t('The phones that already have it keep it.'),fields:[],ok:t('Remove'),save:async()=>{await api('/api/admin/app','DELETE');Admin=null;return t('Removed')}})}
 function driveForm(){const d=Admin.drive;
   form({title:t('Connect Google Drive'),fields:[{k:'client',l:t('Client ID'),t:'text',v:d.client,hint:t('It ends with .apps.googleusercontent.com')},{k:'secret',l:t('Client secret'),t:'password',hint:d.client?t('Leave empty to keep the current one.'):''}],ok:t('Next'),
    save:async o=>{const r=await api('/api/admin/drive/start','POST',o);setTimeout(()=>driveCode(r),50)}});
@@ -438,7 +446,7 @@ function goBack(){
 
 /* ---------------------------------------------------------------- events */
 const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm,moves:moneyForm};
-const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mail:mailForm,nomail:noMail,mailtest:mailTest,fullcopy:()=>fullCopy(),fullrestore:pickFull,driveon:driveForm,driveoff:driveOff,drivetime:driveTime,drivenow:driveNow,balance:balanceForm,reset:resetForm};
+const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mail:mailForm,nomail:noMail,mailtest:mailTest,fullcopy:()=>fullCopy(),fullrestore:pickFull,driveon:driveForm,driveoff:driveOff,drivetime:driveTime,drivenow:driveNow,apk:pickApk,noapk:noApk,balance:balanceForm,reset:resetForm};
 $('nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;render();scrollTo(0,0)}};
 $('add').onclick=()=>view==='accounts'?Wealth.on?Wealth.add():accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
 $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;

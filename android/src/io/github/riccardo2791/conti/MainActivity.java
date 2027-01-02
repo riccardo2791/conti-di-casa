@@ -1,5 +1,6 @@
 package io.github.riccardo2791.conti;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.KeyguardManager;
@@ -7,6 +8,7 @@ import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.net.ConnectivityManager;
@@ -66,13 +68,14 @@ public class MainActivity extends Activity {
     private static long left;
     private boolean asking, askOnResume, offering, settings;
     private long refused;
+    private boolean proposing, tapped;      // tapped: opened from the notice of an update
     private int round;              // every check has a number: late answers of older checks are ignored
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         setContentView(R.layout.main);
-        prefs = getPreferences(MODE_PRIVATE);
+        prefs = Update.prefs(this);
         web = findViewById(R.id.web);
         gate = findViewById(R.id.gate);
         busy = findViewById(R.id.busy);
@@ -89,6 +92,8 @@ public class MainActivity extends Activity {
         setUpWeb();
         protect();
         settings = SETTINGS.equals(getIntent().getAction()) && state == null;
+        tapped = Update.OPEN.equals(getIntent().getAction()) && state == null;
+        Update.schedule(this);
     }
 
     @Override
@@ -96,6 +101,7 @@ public class MainActivity extends Activity {
         super.onNewIntent(i);
         setIntent(i);
         if (SETTINGS.equals(i.getAction())) settings = true;
+        if (Update.OPEN.equals(i.getAction())) tapped = true;
     }
 
     @Override
@@ -225,7 +231,7 @@ public class MainActivity extends Activity {
         round++;
         boolean on = prefs.getBoolean("lock", false);
         show(R.string.settings_title, 0, false);
-        text.setText(getString(R.string.settings_text, server(), getString(on ? R.string.lock_is_on : canLock() ? R.string.lock_is_off : R.string.lock_missing)));
+        text.setText(getString(R.string.settings_text, server(), Update.version(this), getString(on ? R.string.lock_is_on : canLock() ? R.string.lock_is_off : R.string.lock_missing)));
         text.setVisibility(View.VISIBLE);
         if (on) button(first, R.string.lock_turn_off, v -> authenticate(R.string.lock_turn_off, () -> { setLock(false); showSettings(); }));
         else if (canLock()) button(first, R.string.lock_turn_on, v -> authenticate(R.string.lock_turn_on, () -> { setLock(true); showSettings(); }));
@@ -283,6 +289,40 @@ public class MainActivity extends Activity {
             web.loadUrl(server + "/");
         }
         offerLock();
+        lookForUpdate(server);
+    }
+
+    // ---------------------------------------------------------------- new versions, loaded on the server by an administrator
+
+    private void lookForUpdate(String server) {
+        final boolean now = tapped;
+        tapped = false;
+        worker.execute(() -> {
+            final Update u = Update.ask(getApplicationContext(), server);
+            if (u != null) runOnUiThread(() -> {
+                if (isDestroyed() || locked() || offering || proposing) return;
+                if (u.code > Update.installed(this)) {
+                    if (now || prefs.getInt("later", 0) != u.code || System.currentTimeMillis() - prefs.getLong("later_at", 0) > 86_400_000L) propose(server, u);
+                } else if (Build.VERSION.SDK_INT >= 33 && !prefs.contains("asked") && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    prefs.edit().putBoolean("asked", true).apply();
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0);
+                }
+            });
+        });
+    }
+
+    private void propose(String server, Update u) {
+        proposing = true;
+        new AlertDialog.Builder(this).setTitle(getString(R.string.update_title, u.version))
+                .setMessage(getPackageManager().canRequestPackageInstalls() ? R.string.update_text : R.string.update_first)
+                .setPositiveButton(R.string.update_yes, (d, w) -> {
+                    toast(getString(R.string.update_loading));
+                    worker.execute(() -> {
+                        if (!u.install(getApplicationContext(), server)) runOnUiThread(() -> toast(getString(R.string.update_failed)));
+                    });
+                })
+                .setNegativeButton(R.string.update_later, (d, w) -> prefs.edit().putInt("later", u.code).putLong("later_at", System.currentTimeMillis()).apply())
+                .setOnDismissListener(d -> proposing = false).show();
     }
 
     private void explain(Answer answer, boolean tried) {

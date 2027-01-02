@@ -144,6 +144,16 @@ def visit(g, lang):
     folio = next(r for r in g.evaluate("api('/api/wealth')")["shared"]["rows"] if r["name"] == f"Broker {lang}")
     check((folio["portfolio"]["cash"], folio["amount"]) == (50000, 50000 + 55000), f"{lang}, cash and securities add up")
 
+    tab("budget")
+    g.click("[data-go=admin]")
+    with g.expect_file_chooser() as c:
+        g.click("[data-act=apk]")
+    c.value.set_files(Path(__file__).parent / "apk" / "number-5.apk")
+    g.wait_for_selector("#dlg[open] input[type=password]")
+    g.fill("#dlg input[type=password]", "secret-anna")
+    save("a new version of the app")
+    g.evaluate("""fetch('/api/app',{headers:{'X-Conti-Phone':'0f8fad5b-d9cb-469f-a165-70867728950e','X-Conti-Code':'4','X-Conti-Version':'1.3.0','X-Conti-Model':'Pixel 8'}})""")
+
     places = {"today": lambda: tab("today"), "trends": lambda: tab("trends"), "budget": lambda: tab("budget"), "accounts": lambda: (wealth(), g.click('[data-w="off"]')),
               "administration": lambda: (tab("budget"), g.click("[data-go=admin]"), g.wait_for_timeout(500)),
               **{f"movements {s}": lambda s=s: (tab("movements"), g.click(f"[data-seg={s}]")) for s in ("tx", "deposits", "extras", "transfers", "moves")},

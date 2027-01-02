@@ -37,7 +37,7 @@ jobs:
         run: |
           keytool -genkeypair -keystore "$RUNNER_TEMP/test.p12" -storepass testtest -alias t -keyalg RSA -dname CN=test -validity 9
           SIGN=$(ls -d "$ANDROID_HOME"/build-tools/3* | sort -V | tail -1)/apksigner
-          for a in conti faketailscale; do
+          for a in conti newer faketailscale; do
             "$SIGN" sign --ks "$RUNNER_TEMP/test.p12" --ks-pass pass:testtest --out android/out/$a-test.apk android/out/$a-unsigned.apk
           done
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules

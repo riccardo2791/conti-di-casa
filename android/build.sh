@@ -19,7 +19,12 @@ make() {  # manifest, resources (may be empty), sources, output
 
 mkdir -p out
 make AndroidManifest.xml res src out/conti-unsigned.apk
-if [ "${1:-}" = test ]; then make test/faketailscale/AndroidManifest.xml "" test/faketailscale out/faketailscale-unsigned.apk; fi
+if [ "${1:-}" = test ]; then
+    # a later version, to try the update
+    sed 's/versionCode="[0-9]*"/versionCode="99999"/; s/versionName="[0-9.]*"/versionName="9.9.9"/' AndroidManifest.xml > out/newer.xml
+    make out/newer.xml res src out/newer-unsigned.apk
+    make test/faketailscale/AndroidManifest.xml "" test/faketailscale out/faketailscale-unsigned.apk
+fi
 if [ -n "${KEYSTORE:-}" ]; then
     "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass env:KEYSTORE_PASSWORD --out out/conti.apk out/conti-unsigned.apk
 fi

@@ -80,6 +80,12 @@ To show the app around without showing your own numbers, run a second container 
 
 It has no volume: the data live in memory and go back to the start every night, or with a button. Emails, Google Drive, prices from the internet, accounts and full copies are switched off. Even if `DEMO` were set by mistake on the real container, the real data would not be opened.
 
+## Updating the Android app
+
+Once version 1.5.0 is on the phones, the next ones arrive by themselves. An administrator loads the new file in *Budget > Administration > Android app*. The server refuses files that are not this app, are older, or are signed with another key. Phones look for a new version when the app is opened, and about once a day in the background if they can reach the server: they show a notice, download the file and open the confirmation of Android. The same page shows which version every phone has.
+
+The first time Android asks to let Conti di casa install apps. Android itself only accepts an update signed with the same key as the installed app.
+
 ## Access and security
 
 Everyone has an account with a name, an email and a password. The setup creates the first one; the other people of the budget choose email and password at their first sign-in, and anyone can ask for an account from the sign-in page. In both cases **someone who is already in has to confirm them**, from *Today* or *Budget*.
@@ -168,6 +174,7 @@ app/drive.py      copies on Google Drive
 app/portfolio.py  what is inside the investment accounts, and what repeats by itself
 app/market.py     prices of securities
 app/demo.py       the made-up family of the demo
+app/phone.py      the Android app handed out to the phones
 app/copies.py     reading a downloaded copy
 app/xlsx.py       minimal .xlsx writer
 app/users.py      accounts, sessions, forgotten passwords

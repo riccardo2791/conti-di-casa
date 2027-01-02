@@ -41,6 +41,17 @@
     <string name="offer_no">Not now</string>
     <string name="settings_title">App settings</string>
     <string name="settings_short">Settings</string>
-    <string name="settings_text">Server: %1$s\n\n%2$s</string>
+    <string name="settings_text">Server: %1$s\n\nVersion %2$s\n\n%3$s</string>
     <string name="back_to_page">Back</string>
+    <string name="update_title">Version %1$s is available</string>
+    <string name="update_text">Android will ask you to confirm. Address and sign-in stay as they are.</string>
+    <string name="update_first">Android will ask you to confirm. The first time it also asks to let Conti di casa install apps: allow it and come back. Address and sign-in stay as they are.</string>
+    <string name="update_yes">Update</string>
+    <string name="update_later">Later</string>
+    <string name="update_loading">Downloading the new version…</string>
+    <string name="update_failed">The update did not work. Nothing has changed: try again later.</string>
+    <string name="update_channel">New versions</string>
+    <string name="update_notice">Tap to update Conti di casa.</string>
+    <string name="update_done">Conti di casa is up to date</string>
+    <string name="update_done_text">Version %1$s installed. Tap to open it.</string>
 </resources>

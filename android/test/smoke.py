@@ -237,4 +237,68 @@ tap("Cancel")
 wait("Groceries")
 step("settings of the app")
 adb("shell", "locksettings", "clear", "--old", "1234")
+
+
+def api(path, body, cookie=""):
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8087" + path, data, {"Cookie": cookie}, method="POST")) as r:
+        return json.loads(r.read()), (r.headers["Set-Cookie"] or "").split(";")[0]
+
+
+def version():
+    return re.search(r"versionName=(\S+)", adb("shell", "dumpsys", "package", APP))[1]
+
+
+def notices():
+    return adb("shell", "dumpsys", "notification", "--noredact")
+
+
+was = version()
+with open(os.path.join(ROOT, "android", "out", "newer-test.apk"), "rb") as f:
+    newer = f.read()
+cookie = api("/api/login", {"who": "Anna", "password": "secret-anna"})[1]
+ticket = api("/api/admin/ticket", {"password": "secret-anna"}, cookie)[0]["ticket"]
+print(api("/api/admin/app?t=" + ticket, newer, cookie)[0])
+adb("shell", "pm", "grant", APP, "android.permission.POST_NOTIFICATIONS")
+leave(2)
+print(adb("shell", "cmd", "jobscheduler", "run", "-f", APP, "1"))
+for _ in range(20):
+    if "Version 9.9.9 is available" in notices():
+        break
+    time.sleep(1)
+else:
+    raise SystemExit("no notice of the new version")
+adb("shell", "cmd", "statusbar", "expand-notifications")
+time.sleep(2)
+shot("10-notice")
+tap("Version 9.9.9 is available")
+step("new version: found with the app closed, and a notice")
+wait("Later")
+shot("11-update")
+tap("Update")
+wait("Settings", 60)           # Android: this app may not install others yet
+shot("12-permission")
+tap("Settings")
+tap("Allow from this source")
+time.sleep(1)
+adb("shell", "input", "keyevent", "BACK")
+wait("Do you want to update this app?")
+shot("13-confirm")
+tap("Update")
+for _ in range(60):
+    if version() == "9.9.9":
+        break
+    time.sleep(1)
+else:
+    shot("failed")
+    raise SystemExit("not updated: " + version())
+time.sleep(3)
+if "Conti di casa is up to date" not in notices():
+    raise SystemExit("no notice after the update")
+start()
+x = wait("Groceries", 90)
+if "is available" in x:
+    raise SystemExit("offered again")
+shot("14-updated")
+step(f"updated from the app: {was} to {version()}, still signed in")
 web.kill()

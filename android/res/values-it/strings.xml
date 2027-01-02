@@ -40,6 +40,17 @@
     <string name="offer_no">Non ora</string>
     <string name="settings_title">Impostazioni app</string>
     <string name="settings_short">Impostazioni</string>
-    <string name="settings_text">Server: %1$s\n\n%2$s</string>
+    <string name="settings_text">Server: %1$s\n\nVersione %2$s\n\n%3$s</string>
     <string name="back_to_page">Indietro</string>
+    <string name="update_title">È disponibile la versione %1$s</string>
+    <string name="update_text">Android ti chiederà conferma. Indirizzo e accesso restano salvati.</string>
+    <string name="update_first">Android ti chiederà conferma. La prima volta chiede anche di consentire a Conti di casa di installare app: attiva il permesso e torna indietro. Indirizzo e accesso restano salvati.</string>
+    <string name="update_yes">Aggiorna</string>
+    <string name="update_later">Più tardi</string>
+    <string name="update_loading">Scarico la nuova versione…</string>
+    <string name="update_failed">L\'aggiornamento non è riuscito. Non è cambiato nulla: riprova più tardi.</string>
+    <string name="update_channel">Nuove versioni</string>
+    <string name="update_notice">Tocca per aggiornare Conti di casa.</string>
+    <string name="update_done">Conti di casa è aggiornata</string>
+    <string name="update_done_text">Versione %1$s installata. Tocca per aprirla.</string>
 </resources>
