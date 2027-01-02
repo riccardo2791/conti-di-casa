@@ -1,18 +1,26 @@
 package io.github.riccardo2791.conti;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
@@ -40,6 +48,8 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String TAILSCALE = "com.tailscale.ipn";
     private static final int PICK_FILE = 1;
+    private static final String SETTINGS = "io.github.riccardo2791.conti.SETTINGS";
+    private static final long GRACE = 60_000;        // out of the app for less than this, the lock does not come back
     private enum Answer { OK, OTHER, NONE }
 
     private final ExecutorService worker = Executors.newCachedThreadPool();
@@ -51,6 +61,11 @@ public class MainActivity extends Activity {
     private Button first, second, third;
     private ValueCallback<Uri[]> chooser;
     private String loaded;          // address shown in the page, null until it has been opened
+    // they belong to the process: once it has been closed, the app opens locked
+    private static boolean unlocked;
+    private static long left;
+    private boolean asking, askOnResume, offering, settings;
+    private long refused;
     private int round;              // every check has a number: late answers of older checks are ignored
 
     @Override
@@ -72,18 +87,44 @@ public class MainActivity extends Activity {
             return false;
         });
         setUpWeb();
+        protect();
+        settings = SETTINGS.equals(getIntent().getAction()) && state == null;
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        if (SETTINGS.equals(i.getAction())) settings = true;
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (lockOn() && unlocked && SystemClock.elapsedRealtime() - left > GRACE) unlocked = false;
+        askOnResume = !asking && SystemClock.elapsedRealtime() - refused > 1500;
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (locked()) {
+            showLocked();
+            if (askOnResume) unlock();
+            askOnResume = false;
+        } else proceed();
+    }
+
+    private void proceed() {
         if (server() == null) askAddress();
+        else if (settings) showSettings();
         else if (address.getVisibility() != View.VISIBLE) check(0);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        left = SystemClock.elapsedRealtime();
         CookieManager.getInstance().flush();      // stays signed in even if the app is closed right away
     }
 
@@ -95,6 +136,102 @@ public class MainActivity extends Activity {
     }
 
     private String server() { return prefs.getString("server", null); }
+
+    // ---------------------------------------------------------------- the lock
+
+    private boolean lockOn() { return prefs.getBoolean("lock", false) && server() != null; }
+
+    private boolean locked() { return lockOn() && !unlocked; }
+
+    /** A fingerprint, a face or the code of the phone: whatever the owner uses to open it. */
+    private boolean canLock() {
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) return false;
+        return Build.VERSION.SDK_INT < 30 || getSystemService(BiometricManager.class).canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS;
+    }
+
+    /** With the lock on, the list of recent apps does not show what was on the screen. */
+    private void protect() {
+        boolean on = prefs.getBoolean("lock", false);
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!on);
+        else if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    private void showLocked() {
+        round++;                                    // late answers must not bring the page back
+        show(R.string.locked_title, 0, false);
+        button(first, R.string.unlock, v -> unlock());
+    }
+
+    private void unlock() {
+        if (!getSystemService(KeyguardManager.class).isDeviceSecure()) {     // the phone has no lock any more: only who knew the code can have removed it
+            setLock(false);
+            toast(getString(R.string.lock_gone));
+            proceed();
+            return;
+        }
+        authenticate(R.string.unlock_title, () -> { address.setVisibility(View.GONE); proceed(); });
+    }
+
+    private void authenticate(int head, Runnable then) {
+        if (asking) return;
+        asking = true;
+        BiometricPrompt.Builder b = new BiometricPrompt.Builder(this).setTitle(getString(head)).setConfirmationRequired(false);
+        if (Build.VERSION.SDK_INT >= 30)
+            b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+        else b.setDeviceCredentialAllowed(true);
+        try {
+            b.build().authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                @Override
+                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) {
+                    asking = false;
+                    unlocked = true;
+                    left = SystemClock.elapsedRealtime();
+                    if (!isDestroyed()) then.run();
+                }
+
+                @Override
+                public void onAuthenticationError(int code, CharSequence message) {
+                    asking = false;
+                    refused = SystemClock.elapsedRealtime();
+                }
+            });
+        } catch (RuntimeException e) {
+            asking = false;
+            toast(getString(R.string.cannot_open));
+        }
+    }
+
+    private void setLock(boolean on) {
+        prefs.edit().putBoolean("lock", on).apply();
+        protect();
+    }
+
+    /** Offered once, to who is already signed in. Later it is in the settings of the app. */
+    private void offerLock() {
+        String session = CookieManager.getInstance().getCookie(server());
+        if (offering || prefs.contains("lock") || session == null || !session.contains("conti=") || !canLock()) return;
+        offering = true;
+        new AlertDialog.Builder(this).setTitle(R.string.offer_title).setMessage(R.string.offer_text)
+                .setPositiveButton(R.string.offer_yes, (d, w) -> authenticate(R.string.lock_turn_on, () -> { setLock(true); toast(getString(R.string.lock_is_on)); }))
+                .setNegativeButton(R.string.offer_no, (d, w) -> setLock(false)).setCancelable(false)
+                .setOnDismissListener(d -> offering = false).show();
+    }
+
+    /** Opened by keeping the icon of the app pressed. */
+    private void showSettings() {
+        settings = true;
+        round++;
+        boolean on = prefs.getBoolean("lock", false);
+        show(R.string.settings_title, 0, false);
+        text.setText(getString(R.string.settings_text, server(), getString(on ? R.string.lock_is_on : canLock() ? R.string.lock_is_off : R.string.lock_missing)));
+        text.setVisibility(View.VISIBLE);
+        if (on) button(first, R.string.lock_turn_off, v -> authenticate(R.string.lock_turn_off, () -> { setLock(false); showSettings(); }));
+        else if (canLock()) button(first, R.string.lock_turn_on, v -> authenticate(R.string.lock_turn_on, () -> { setLock(true); showSettings(); }));
+        button(second, R.string.change_address, v -> askAddress());
+        button(third, R.string.back_to_page, v -> { settings = false; check(0); });
+    }
 
     // ---------------------------------------------------------------- reaching the server
 
@@ -113,7 +250,7 @@ public class MainActivity extends Activity {
             }
             final Answer answer = a;
             runOnUiThread(() -> {
-                if (mine != round || isDestroyed()) return;
+                if (mine != round || isDestroyed() || locked()) return;
                 if (answer == Answer.OK) open(server);
                 else explain(answer, seconds > 0);
             });
@@ -145,6 +282,7 @@ public class MainActivity extends Activity {
             loaded = server;
             web.loadUrl(server + "/");
         }
+        offerLock();
     }
 
     private void explain(Answer answer, boolean tried) {
@@ -220,6 +358,7 @@ public class MainActivity extends Activity {
     }
 
     private void askAddress() {
+        settings = false;
         round++;
         show(R.string.address_title, R.string.address_text, false);
         address.setVisibility(View.VISIBLE);
@@ -269,7 +408,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                if (r.isForMainFrame()) { loaded = null; explain(Answer.NONE, false); }
+                if (r.isForMainFrame()) { loaded = null; if (!locked()) explain(Answer.NONE, false); }
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -330,6 +469,8 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (locked()) { moveTaskToBack(true); return; }
+        if (settings) { settings = false; check(0); return; }
         if (gate.getVisibility() == View.VISIBLE) { super.onBackPressed(); return; }
         // the page closes a window or goes back to its first view; when there is nothing left to close, leave
         web.evaluateJavascript("typeof goBack==='function'&&goBack()", r -> { if (!"true".equals(r)) moveTaskToBack(true); });

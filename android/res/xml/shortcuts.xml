@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="settings" android:enabled="true" android:icon="@mipmap/icon"
+        android:shortcutShortLabel="@string/settings_short" android:shortcutLongLabel="@string/settings_title">
+        <intent android:action="io.github.riccardo2791.conti.SETTINGS"
+            android:targetPackage="io.github.riccardo2791.conti" android:targetClass="io.github.riccardo2791.conti.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -168,4 +168,69 @@ else:
     raise SystemExit("no download: " + files)
 step("download: " + files.strip())
 shot("6-download")
+
+
+def pin():
+    time.sleep(3)
+    adb("shell", "input", "text", "1234")
+    time.sleep(1)
+    adb("shell", "input", "keyevent", "ENTER")
+
+
+def leave(seconds):
+    adb("shell", "input", "keyevent", "HOME")
+    time.sleep(seconds)
+
+
+adb("shell", "locksettings", "set-pin", "1234")
+leave(1)
+start()
+wait("Lock the app with your fingerprint?")
+shot("7-offer")
+tap("Turn on")
+wait("Turn on the lock")
+pin()
+wait("Groceries")
+step("lock turned on with the code of the phone")
+
+leave(5)
+start()
+time.sleep(4)
+if "Groceries" not in screen():
+    shot("failed")
+    raise SystemExit("locked again too early")
+step("a few seconds away: no lock")
+
+leave(65)
+start()
+wait("Unlock Conti di casa")
+adb("shell", "input", "keyevent", "BACK")
+x = wait("Conti di casa is locked")
+shot("8-locked")
+if "Groceries" in x:
+    raise SystemExit("the page can be read behind the lock")
+tap("Unlock")
+pin()
+wait("Groceries")
+step("more than a minute away: locked, then unlocked")
+
+adb("shell", "am", "force-stop", APP)
+start()
+wait("Unlock Conti di casa")
+pin()
+wait("Groceries", 60)
+step("locked at every new start")
+
+adb("shell", "am", "start", "-n", f"{APP}/.MainActivity", "-a", f"{APP}.SETTINGS")
+wait("The lock is on.")
+shot("9-settings")
+tap("Turn off the lock")
+pin()
+wait("The lock is off.")
+tap("Change address")
+wait("Where is your server?")
+tap("Cancel")
+wait("Groceries")
+step("settings of the app")
+adb("shell", "locksettings", "clear", "--old", "1234")
 web.kill()

@@ -114,6 +114,8 @@ The app is then at `https://<server>.<tailnet>.ts.net:8444`. Installing it on th
 
 The `android/` folder holds a small app that opens the page full screen. It asks for the server address once, remembers the sign-in, and when the server cannot be reached because Tailscale is off it offers to turn it on. Budgets and features live on the server, so the app rarely needs updating. It needs Android 10 or later.
 
+The app can be locked with a fingerprint, a face or the code of the phone. It offers this once after the sign-in, and then asks when it is opened or after a minute away. Keeping the icon pressed and choosing *Settings* turns the lock on or off and changes the server address. The lock protects an unlocked phone in the wrong hands; the password is still what protects the server.
+
 The *Build Android app* workflow builds it and tries it on an emulator. To install it, it has to be signed with a key of your own: add the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` and the workflow produces `conti.apk`, or build it yourself:
 
 ```

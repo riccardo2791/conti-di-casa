@@ -26,4 +26,21 @@
     <string name="cannot_open">It cannot be opened from here.</string>
     <string name="downloaded">Saved in Downloads: %1$s</string>
     <string name="not_downloaded">The download did not work. Try again.</string>
+    <string name="locked_title">Conti di casa is locked</string>
+    <string name="unlock">Unlock</string>
+    <string name="unlock_title">Unlock Conti di casa</string>
+    <string name="lock_gone">This phone has no screen lock any more: the lock of the app has been turned off.</string>
+    <string name="lock_turn_on">Turn on the lock</string>
+    <string name="lock_turn_off">Turn off the lock</string>
+    <string name="lock_is_on">The lock is on.</string>
+    <string name="lock_is_off">The lock is off.</string>
+    <string name="lock_missing">To lock the app, first set a screen lock on this phone.</string>
+    <string name="offer_title">Lock the app with your fingerprint?</string>
+    <string name="offer_text">It will ask for your fingerprint, or the code of this phone, when you open it or after a minute away. You can change this by keeping the icon of the app pressed.</string>
+    <string name="offer_yes">Turn on</string>
+    <string name="offer_no">Not now</string>
+    <string name="settings_title">App settings</string>
+    <string name="settings_short">Settings</string>
+    <string name="settings_text">Server: %1$s\n\n%2$s</string>
+    <string name="back_to_page">Back</string>
 </resources>

@@ -25,4 +25,21 @@
     <string name="cannot_open">Da qui non si può aprire.</string>
     <string name="downloaded">Salvato in Download: %1$s</string>
     <string name="not_downloaded">Il download non è riuscito. Riprova.</string>
+    <string name="locked_title">Conti di casa è bloccata</string>
+    <string name="unlock">Sblocca</string>
+    <string name="unlock_title">Sblocca Conti di casa</string>
+    <string name="lock_gone">Il telefono non ha più un blocco schermo: il blocco dell\'app è stato disattivato.</string>
+    <string name="lock_turn_on">Attiva il blocco</string>
+    <string name="lock_turn_off">Disattiva il blocco</string>
+    <string name="lock_is_on">Il blocco è attivo.</string>
+    <string name="lock_is_off">Il blocco è disattivato.</string>
+    <string name="lock_missing">Per bloccare l\'app imposta prima un blocco schermo sul telefono.</string>
+    <string name="offer_title">Bloccare l\'app con l\'impronta?</string>
+    <string name="offer_text">Ti chiederà l\'impronta, o il codice del telefono, quando la apri o dopo un minuto che sei fuori. Puoi cambiare idea tenendo premuta l\'icona dell\'app.</string>
+    <string name="offer_yes">Attiva</string>
+    <string name="offer_no">Non ora</string>
+    <string name="settings_title">Impostazioni app</string>
+    <string name="settings_short">Impostazioni</string>
+    <string name="settings_text">Server: %1$s\n\n%2$s</string>
+    <string name="back_to_page">Indietro</string>
 </resources>
