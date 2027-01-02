@@ -1,8 +1,8 @@
 /* The idea: the pale green page of an old accounts ledger, with the red line of its margin.
    What you remember is each category's bar: the fill is what has been spent, the tick is today. */
 :root{color-scheme:light dark;
---page:#e6efe6;--sheet:#f8fbf7;--rule:#c4d6c7;--ink:#14251c;--mut:#4c6355;--green:#1d5a41;--fill:#2f7d5b;--red:#b3261e;--ochre:#b7791f;--track:#d5e3d7;--soft:#d9e7db;--margin:#d98880}
-@media(prefers-color-scheme:dark){:root{--page:#0f1914;--sheet:#17241d;--rule:#2b3f34;--ink:#e4eee7;--mut:#9ab3a4;--green:#1d5a41;--fill:#4fa67e;--red:#ff8f85;--ochre:#e0a640;--track:#293b31;--soft:#22352b;--margin:#7d4a45}}
+--page:#e6efe6;--sheet:#f8fbf7;--rule:#c4d6c7;--ink:#14251c;--mut:#4c6355;--green:#1d5a41;--fill:#2f7d5b;--red:#b3261e;--ochre:#b7791f;--track:#d5e3d7;--soft:#d9e7db;--margin:#d98880;--g1:#1f8a5c;--g2:#4a6fc4;--g3:#bd7710;--g4:#b8506a;--g5:#8a988f}
+@media(prefers-color-scheme:dark){:root{--page:#0f1914;--sheet:#17241d;--rule:#2b3f34;--ink:#e4eee7;--mut:#9ab3a4;--green:#1d5a41;--fill:#4fa67e;--red:#ff8f85;--ochre:#e0a640;--track:#293b31;--soft:#22352b;--margin:#7d4a45;--g1:#3d9a70;--g2:#6d8fe0;--g3:#c98a2b;--g4:#d0607c;--g5:#77877d}}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
 html{scroll-padding-top:70px}
@@ -64,6 +64,15 @@ nav button[aria-current=page]{color:var(--ink);font-weight:700;box-shadow:inset 
 .vals{max-height:38vh;overflow:auto}
 .how{padding-left:20px;margin:6px 0 14px}.how li{margin-bottom:6px;overflow-wrap:anywhere}
 a.btn.main{display:block;text-align:center;line-height:44px}
+.split{display:flex;gap:2px;height:22px;margin:4px 0 10px}
+.split i{min-width:3px;border-radius:2px}
+.key{display:grid;grid-template-columns:auto minmax(0,1fr) auto 48px;gap:4px 10px;align-items:center;font-size:15px}
+.key i{width:12px;height:12px;border-radius:2px}
+.key b{text-align:right}.key span:nth-child(4n){text-align:right;color:var(--mut)}
+.pos{color:var(--green)}
+@media(prefers-color-scheme:dark){.pos{color:var(--fill)}}
+.find{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+dialog figure{margin:0}
 /* entry window */
 dialog{border:0;padding:0;background:var(--page);color:inherit;width:min(560px,100%);max-width:100%;max-height:94vh;max-height:94dvh;border-radius:14px 14px 0 0;margin:auto auto 0}
 @media(min-width:700px){dialog{margin:auto;border-radius:12px}}
