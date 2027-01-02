@@ -8,6 +8,7 @@ import math
 import random
 
 import market
+import personal
 import portfolio
 import users
 import wealth
@@ -136,11 +137,26 @@ def fill(con, app, lang):
     item(shared, "mortgage", "Mutuo", "Mortgage", 12850000, rate=2.6, payment=72000, day=5)
     item(shared, "deposit", "Conto deposito", "Time deposit", 800000, until=(today + dt.timedelta(days=200)).isoformat(), emergency=1)
     broker = item(shared, "investment", "Conto titoli", "Investment account", 45000)
-    item(anna, "account", "Conto di Anna", "Anna's account", 320000, emergency=1)
+    purse = item(anna, "account", "Conto di Anna", "Anna's account", 320000, emergency=1)
     pension = item(anna, "pension", "Fondo pensione", "Pension fund", 1720000)
-    own = item(anna, "investment", "Titoli di Anna", "Anna's investments", 60000)
+    own_broker = item(anna, "investment", "Titoli di Anna", "Anna's investments", 60000)
     item(marco, "pension", "TFR", "Severance pay", 1540000)
     item(marco, "deposit", "Risparmi di Marco", "Marco's savings", 510000)
+    # Anna's own movements
+    nothing = dict.fromkeys(("src", "dst", "box_src", "box_dst", "person", "common", "label", "there"))
+    tags = {en: personal.save_label(con, anna, None, say(it, en)) for it, en in (("Pranzi", "Lunches"), ("Vestiti", "Clothes"), ("Sport", "Sport"), ("Regali", "Presents"))}
+
+    def own(kind, day, amount, note="", **f):
+        if day <= today:
+            personal.record(con, anna, NAMES[0], {**nothing, "kind": kind, "amount": amount, "note": note, "title": "", **f}, day.isoformat(), this)
+    for m in months(start, now):
+        own("in", on(m, 1), 37000, say("Stipendio, la mia parte", "Salary, my part"), dst=purse)
+        for d in sorted(rnd.sample(range(1, 29), 5)):
+            own("out", on(m, d), rnd.randint(700, 1600), src=purse, label=tags["Lunches"])
+        own("out", on(m, 7), 4500, say("Piscina", "Swimming pool"), src=purse, label=tags["Sport"])
+        if rnd.random() < .5:
+            own("out", on(m, 17), rnd.randint(2500, 9000), src=purse, label=tags[rnd.choice(("Clothes", "Presents"))])
+        own("transfer", on(m, 3), 8000, src=purse, dst=own_broker)
     for n, m in enumerate(months(start, now)):
         if n % 3 == 2:
             con.execute("INSERT INTO wealth_values(item,date,amount,at) VALUES(?,?,?,?)", (pension, on(m, 1).isoformat(), 1720000 + n * 13500, old))
@@ -157,10 +173,10 @@ def fill(con, app, lang):
     def trade(where, h, symbol, kind, day, units, **f):
         if day <= today:
             portfolio.save_op(con, where, None, {"holding": h, "date": day.isoformat(), "kind": kind, "units": units, "price": price(symbol, day), "amount": 0, "fee": 0, "tax": 0, "note": "", **f}, this)
-    world, bond, gold = security(broker, "MONDO"), security(broker, "TITOLO34", maturity="2034-03-01", coupon=3.5), security(own, "ORO")
+    world, bond, gold = security(broker, "MONDO"), security(broker, "TITOLO34", maturity="2034-03-01", coupon=3.5), security(own_broker, "ORO")
     trade(broker, world, "MONDO", "opening", first, 64)
     trade(broker, bond, "TITOLO34", "opening", first, 4000)
-    trade(own, gold, "ORO", "opening", first, 30)
+    trade(own_broker, gold, "ORO", "opening", first, 30)
     con.execute("INSERT INTO fixed_targets VALUES(?,?,?)", (fund, broker, start))
     portfolio.run_transfers(con, today, this)
     for m in months(start, now):

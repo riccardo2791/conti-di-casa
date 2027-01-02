@@ -70,6 +70,8 @@ An administrator finds these in *Budget > Administration*. The password is asked
 
 The app asks only for `drive.file`: it can see just the files it makes. Full copies are not encrypted: whoever can open that Drive can read them.
 
+**Personal movements.** *Movements* and *Trends* have a shared and a personal part. In yours, which nobody else receives, you record income, expenses with free labels and no budget, and transfers between your accounts, to the cash of your investments, and to or from the shared accounts. They can repeat by themselves, and they move the balance of the accounts you keep in *Wealth > Personal*. In the shared part a transfer appears as a deposit or a withdrawal of yours, a shared expense paid with your own money as an extra deposit, and a personal expense paid by a shared account as an extra withdrawal: amount, date and person, but not your account nor what it was for.
+
 **Investment accounts** show cash, securities, average purchase price and gains. Securities can be looked up by ISIN, name or symbol, or written by hand. An investment among the fixed costs can reach an account by itself, and an automatic purchase then buys a security every month at the market price of the day and time you choose: correct it if your broker shows a different one. Nothing is really bought: the app only keeps the record.
 
 **Prices** come from Yahoo Finance, an unofficial source for personal use that may stop answering. The server sends only the codes of securities and currencies. The administrator can switch this off in *Budget > Administration*; everything then works with prices written by hand. Exchange rates come from the same place.
@@ -176,6 +178,7 @@ app/drive.py      copies on Google Drive
 app/portfolio.py  what is inside the investment accounts, and what repeats by itself
 app/market.py     prices of securities and exchange rates from the internet
 app/exchange.py   amounts in other currencies
+app/personal.py   the movements of each person's own accounts
 app/demo.py       the made-up family of the demo
 app/phone.py      the Android app handed out to the phones
 app/copies.py     reading a downloaded copy

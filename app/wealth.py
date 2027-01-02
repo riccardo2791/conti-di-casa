@@ -7,6 +7,7 @@ Values are written by hand with their date. A debt with an instalment goes down 
 import datetime as dt
 
 import exchange
+import personal
 import portfolio
 from ledger import account_balances, add_months, days_in, months, ym
 from users import UserError
@@ -63,7 +64,8 @@ def value_at(values, day, when):
 def worth(w, when):
     """Value of any item on a date, in the currency of the budget."""
     if w["kind"] != "investment":
-        return value_at(w["values"], w["day"], when)
+        v = value_at(w["values"], w["day"], when)
+        return v if v is None or not w.get("flows") else v + personal.moved(w["flows"], w["values"], when.isoformat())
     v = portfolio.value_at(w, when.isoformat())
     return v if v is None else round(v * exchange.at(w["fx"], when.isoformat()))
 
@@ -119,6 +121,8 @@ def items(con, me):
         w["values"] = [dict(r) for r in con.execute("SELECT date,amount,rate,payment,at FROM wealth_values WHERE item=? ORDER BY date", (w["id"],))]
         if w["kind"] == "investment":
             portfolio.load(con, w)
+        elif w["owner"]:
+            w["flows"] = personal.flows(con, w["id"])
     return found
 
 
@@ -157,7 +161,7 @@ def report(con, me, today):
             terms = w["values"][-1]
             out.append({"id": w["id"], "name": w["name"], "kind": w["kind"], "group": group(w, today), "shared": shared, "amount": sign * v,
                         "before": None if old is None else sign * old, "emergency": bool(w["emergency"]), "until": w["until"], "day": w["day"],
-                        "note": w["note"], "rate": terms["rate"], "payment": terms["payment"], "dated": terms["date"],
+                        "note": w["note"], "rate": terms["rate"], "payment": terms["payment"], "dated": max([terms["date"]] + [d for d, _, _ in w.get("flows") or []]),
                         "plan": plan(v, terms["rate"], terms["payment"], w["day"], today), "values": w["values"],
                         "paid": portfolio.paid_in(w, before.isoformat()) if w["kind"] == "investment" else None,
                         "portfolio": portfolio.describe(con, w, today) if w["kind"] == "investment" else None})
@@ -239,7 +243,7 @@ def save(con, me, i, f, v, now):
             if portfolio.cash_at(portfolio.load(con, {"id": i, "values": values}), v["date"]) == v["amount"]:
                 return i
         elif past and (past[-1]["rate"], past[-1]["payment"]) == (v["rate"], v["payment"]) \
-                and value_at(past, day, dt.date.fromisoformat(v["date"])) == v["amount"] and day == f["day"]:
+                and worth({"kind": was["kind"], "values": past, "day": day, "flows": personal.flows(con, i)}, dt.date.fromisoformat(v["date"])) == v["amount"] and day == f["day"]:
             return i                    # only the description has changed: the value keeps its date
     con.execute("INSERT OR REPLACE INTO wealth_values(item,date,amount,rate,payment,at) VALUES(?,?,?,?,?,?)", (i, v["date"], v["amount"], v["rate"], v["payment"], now))
     return i
@@ -260,6 +264,7 @@ def delete_value(con, me, i, date):
 
 def keep_only(con, me):
     """For a copy to download: what belongs to the others is taken out."""
+    personal.keep_only(con, me)
     others = "(SELECT id FROM wealth WHERE owner IS NOT NULL AND owner IS NOT ?)"
     con.execute(f"DELETE FROM prices WHERE holding IN (SELECT id FROM holdings WHERE item IN {others})", (me,))
     for t in ("wealth_values", "ops", "plans", "holdings", "fixed_targets"):

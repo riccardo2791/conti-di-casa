@@ -49,7 +49,7 @@ async function api(path,method='GET',body,raw){
   try{r=await fetch(path,{method,headers:body&&!raw?{'Content-Type':'application/json'}:{},body:raw?body:body?JSON.stringify(body):undefined,credentials:'same-origin'})}
   catch{throw Object.assign(new Error(t('The server is not answering. Check the network and try again: nothing has been lost.')),{offline:true})}
   const j=await r.json().catch(()=>({}));
-  if(r.status===401){S=null;Wealth.forget();Login.open(j);throw Object.assign(new Error(t('Sign in again.')),{login:true})}
+  if(r.status===401){S=null;Wealth.forget();Own.forget();Login.open(j);throw Object.assign(new Error(t('Sign in again.')),{login:true})}
   if(!r.ok){const p={...(j.params||{})};if(p.what)p.what=t(p.what);if(p.month)p.month=mname(p.month);throw new Error(j.error?t(j.error,p):t('Error {code}',{code:r.status}))}
   return j;
 }
@@ -81,8 +81,9 @@ function render(){
   $('date').textContent=dlong(S.real_today);
   $('nav').setAttribute('aria-label',t('Sections'));
   document.querySelectorAll('#nav button').forEach(b=>{b.querySelector('span').textContent=names[b.dataset.v];b.dataset.v===(view==='admin'?'budget':view)?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current')});
-  $('add').textContent=view==='accounts'?Wealth.on?Wealth.addLabel():t('Add account'):view==='movements'?ADD()[seg]:t('Add expense');
+  $('add').textContent=view==='accounts'?Wealth.on?Wealth.addLabel():t('Add account'):Own.on&&(view==='movements'||view==='trends')?Own.addLabel():view==='movements'?ADD()[seg]:t('Add expense');
   $('notes').innerHTML=[...new Set(S.notes.map(n=>n.note))].slice(0,150).map(n=>`<option value="${esc(n)}">`).join('');
+  $('own-notes').innerHTML=(S.own?.notes??[]).map(n=>`<option value="${esc(n)}">`).join('');
   $('view').innerHTML=VIEWS[view]();
   if(view==='trends')charts();
   if(view==='accounts')Wealth.shown();
@@ -111,13 +112,14 @@ today(){
   <p class="small mut">${t('The figure on the right is what is left today if the budget is used up a little every day. In the bar, the fill is what has been spent and the tick is today.')}</p>`;
 },
 movements(){
+  if(Own.on)return Own.tabs()+Own.view();
   const ms=[...Array(12)].map((_,i)=>S.year+'-'+String(i+1).padStart(2,'0')).filter(m=>m>=S.start&&m<=S.month).reverse();
   if(mon===null||mon!==''&&!ms.includes(mon))mon=ms[0]??'';
   let L=S[seg].filter(x=>!mon||x.date.startsWith(mon));
   if(seg==='tx'&&fcat)L=L.filter(x=>x.cat===+fcat);
   const segs=[['tx',t('Expenses')],['deposits',t('Deposits')],['extras',t('One-offs')],['transfers',t('Transfers')],['moves',t('Between accounts')]];
   const what=x=>seg==='tx'?cat(x.cat).name:seg==='deposits'?per(x.person).name:seg==='extras'?t('One-off'):seg==='moves'?t('{a} to {b}',{a:box(x.src)?.name??'?',b:box(x.dst)?.name??'?'}):t('{a} to {b}',{a:cat(x.src).name,b:cat(x.dst).name});
-  let h=`<div class="seg">${segs.map(([k,n])=>`<button data-seg="${k}" aria-pressed="${seg===k}">${n}</button>`).join('')}</div>
+  let h=`${Own.tabs()}<div class="seg">${segs.map(([k,n])=>`<button data-seg="${k}" aria-pressed="${seg===k}">${n}</button>`).join('')}</div>
   <div class="two"><select id="fmon" aria-label="${t('Month')}"><option value="">${t('All of {year}',{year:S.year})}</option>${ms.map(m=>`<option value="${m}" ${m===mon?'selected':''}>${mname(m)}</option>`).join('')}</select>
   ${seg==='tx'?`<select id="fcat" aria-label="${t('Category')}"><option value="">${t('All categories')}</option>${S.cats.map(c=>`<option value="${c.id}" ${+fcat===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select>`:yearSel()}</div>`;
   if(seg==='deposits'){
@@ -133,11 +135,12 @@ movements(){
   h+=`<div class="sheet" style="margin-top:12px"><div class="row sum"><span>${L.length===1?t('1 movement'):t('{n} movements',{n:L.length})}</span><span class="amt">${eur(sum(L.map(x=>x.amount)))}</span></div></div>`;
   let last='';const G=[];
   for(const x of L){if(x.date!==last){G.push([x.date,[]]);last=x.date}G.at(-1)[1].push(x)}
-  return h+G.map(([d,xs])=>`<h2>${cap(dlong(d))}</h2><div class="sheet">${xs.map(x=>`<button class="row" data-edit="${x.id}"><b>${esc(x.note||what(x))}</b><span class="amt">${eur(x.amount)}</span><span class="sub"><span>${esc([x.note?what(x):'',box(x.account)?.name].filter(Boolean).join(', '))}</span><span>${esc(cap(x.by_user))}</span></span></button>`).join('')}</div>`).join('');
+  return h+G.map(([d,xs])=>`<h2>${cap(dlong(d))}</h2><div class="sheet">${xs.map(x=>`<button class="row" data-edit="${x.id}"><b>${esc(x.note||what(x))}</b><span class="amt">${eur(x.amount)}</span><span class="sub"><span>${esc([x.note?what(x):'',box(x.account)?.name??(x.tied!==undefined?t('from a personal account'):'')].filter(Boolean).join(', '))}</span><span>${esc(cap(x.by_user))}</span></span></button>`).join('')}</div>`).join('');
 },
 trends(){
+  if(Own.on)return Own.tabs()+Own.stats();
   const a=S.actual,upto=S.year<curYear()?12:S.year>curYear()?0:+S.month.slice(5);
-  return `<div class="two">${yearSel()}<select id="acat" aria-label="${t('Category')}"><option value="">${t('All categories')}</option>${S.cats.map(x=>`<option value="${x.id}" ${+acat===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div>
+  return `${Own.tabs()}<div class="two">${yearSel()}<select id="acat" aria-label="${t('Category')}"><option value="">${t('All categories')}</option>${S.cats.map(x=>`<option value="${x.id}" ${+acat===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div>
   <div style="height:12px"></div>
   <figure class="sheet"><figcaption>${t('Spent since the start of the year')}</figcaption><div class="leg"><span><i></i>${t('Spent')}</span><span><i class="b"></i>${t('Budget, earlier leftover included')}</span></div><div id="c1"></div></figure>
   <figure class="sheet"><figcaption>${t('Spending each month')}</figcaption><div class="leg"><span><i class="q"></i>${t('Spent')}</span><span><i class="q" style="background:var(--ochre)"></i>${t('Over budget')}</span><span><i class="b"></i>${t('Budget for the month')}</span></div><div id="c2"></div></figure>
@@ -251,6 +254,7 @@ function plot(id,{lines=[],bars=null,refs=null,tip,names=M3.map((m,i)=>[m,MONTHS
   svg.onpointerleave=()=>{tp?.remove();tp=null;cr.setAttribute('visibility','hidden')};
 }
 function charts(){
+  if(Own.on){Own.charts();return}
   const cs=acat?[cat(+acat)]:S.cats,N=[...Array(12).keys()],col=k=>N.map(i=>sum(cs.map(c=>c.year[k][i])));
   const key=i=>S.year+'-'+String(i+1).padStart(2,'0'),bud=col('budget'),sp=col('spent'),mv=col('moved'),left=col('left'),op=sum(cs.map(c=>c.year.opening));
   const on=i=>key(i)>=S.start,past=i=>key(i)<=S.month;
@@ -263,9 +267,12 @@ function charts(){
 
 /* ---------------------------------------------------------------- windows */
 /* account choice: "" = leave the balances alone */
-const boxOpts=()=>[...S.accounts.map(a=>[String(a.id),a.name]),['',t('No account')]];
-const lastBox=k=>{let v=null;try{v=localStorage.getItem('account-'+k)}catch{}return v!==null&&(v===''||box(+v))?v:S.accounts.length===1?String(S.accounts[0].id):undefined};
-const boxField=(k,l,x)=>({k:'account',l,t:'opts',o:boxOpts(),v:x?String(x.account??''):lastBox(k),live:x?null:o=>{
+const boxOpts=k=>[...S.accounts.map(a=>[String(a.id),a.name]),...(k==='tx'?pocket():[]),['',t('No account')]];
+/* a shared expense can also be paid from one's own accounts */
+const pocket=()=>(S.own?.accounts??[]).filter(a=>a.kind!=='investment').map(a=>['p'+a.id,t('{name} (personal)',{name:a.name})]);
+const lastBox=k=>{let v=null;try{v=localStorage.getItem('account-'+k)}catch{}return v!==null&&(v===''||box(+v)||k==='tx'&&pocket().some(([p])=>p===v))?v:S.accounts.length===1?String(S.accounts[0].id):undefined};
+const boxField=(k,l,x)=>({k:'account',l,t:'opts',o:x?.own?pocket():boxOpts(x?'':k),v:x?.own?'p'+x.src:x?String(x.account??''):lastBox(k),live:x?null:o=>{
+  if(o.account?.[0]==='p')return t('You pay it with your own money: it counts as an extra deposit of yours.');
   const a=box(+o.account),amt=parseAmount(o.amount??'');if(!a)return o.account===''?t('The balances do not change.'):'';
   if(o.date&&o.date<a.checked)return t('The balance does not change: you checked it on {date}, after this movement.',{date:dlong(a.checked)});
   if(!amt)return t('Balance {a}',{a:eur(a.balance)});
@@ -314,19 +321,23 @@ const dateField=x=>({k:'date',l:t('Date'),t:'date',v:x?.date??S.today});
 const fromField=()=>({k:'from',l:t('In force from'),t:'select',o:monthOpts(),v:S.month,hint:t('Earlier months stay as they are.')});
 
 function txForm(x,c){
+  const whoami=S.own&&!S.own.person&&pocket().length?[{k:'person',l:t('Who are you in the budget?'),t:'opts',o:[...S.people.map(p=>[String(p.id),p.name])],v:String(x?.person??S.people[0].id),hint:t('It is used only if you pay with your own money.')}]:[];
   form({title:x?t('Edit expense'):t('New expense'),fields:[
     {k:'amount',l:t('Amount'),t:'amount',v:x?.amount,hint:t('For a refund, put a minus in front.')},
     {k:'cat',l:t('Category'),t:'opts',o:catOpts(x?.cat),v:String(x?.cat??c??'')},
-    {k:'note',l:t('Note (optional)'),t:'text',v:x?.note,list:'notes'},dateField(x),boxField('tx',t('Paid from'),x)],ok:x?t('Save'):t('Add'),
-   save:async o=>{o.cat=+o.cat;setBox('tx',o);await send('tx',x,o);return()=>{const k=cat(o.cat);return k.today<0?t('{name}: {a} over the pace',{name:k.name,a:eur(-k.today)}):t('{name}: {a} left as of today',{name:k.name,a:eur(k.today)})}},del:drop('tx',x,t('Expense deleted'))});
+    {k:'note',l:t('Note (optional)'),t:'text',v:x?.note,list:'notes'},dateField(x),boxField('tx',t('Paid from'),x),...whoami],ok:x?t('Save'):t('Add'),
+   save:async o=>{o.cat=+o.cat;if(o.account?.[0]==='p'){try{localStorage.setItem('account-tx',o.account)}catch{}await Own.common(x,o)}else{delete o.person;setBox('tx',o);await send('tx',x,o)}return()=>{const k=cat(o.cat);return k.today<0?t('{name}: {a} over the pace',{name:k.name,a:eur(-k.today)}):t('{name}: {a} left as of today',{name:k.name,a:eur(k.today)})}},del:x?.own?async()=>{await api('/api/own/moves/'+x.id,'DELETE');return t('Expense deleted')}:drop('tx',x,t('Expense deleted'))});
 }
 function depForm(x){
   const kinds=[...new Set([t('Salary'),t('Personal expenses'),t('Extra deposit'),t('Other'),...(x?.note?[x.note]:[])])];
+  const purse=x?[]:(S.own?.accounts??[]).filter(a=>a.kind!=='investment'),self=S.own?.person;
   form({title:x?t('Edit deposit'):t('New deposit'),intro:t('Money put into the shared account.'),fields:[
     {k:'person',l:t('Who'),t:'opts',o:S.people.map(p=>[String(p.id),p.name]),v:String(x?.person??S.people.find(p=>p.name.toLowerCase()===S.me.toLowerCase())?.id??'')},
     {k:'amount',l:t('Amount'),t:'amount',v:x?.amount},{k:'note',l:t('Note'),t:'opts',o:kinds.map(k=>[k,k]),v:x?.note||kinds[0]},
-    {...dateField(x),hint:t('The deposit counts in the month of this date.')},boxField('deposits',t('Paid into'),x)],ok:x?t('Save'):t('Add'),
-   save:async o=>{o.person=+o.person;setBox('deposits',o);await send('deposits',x,o);return t('Deposit saved')},del:drop('deposits',x,t('Deposit deleted'))});
+    {...dateField(x),hint:t('The deposit counts in the month of this date.')},boxField('deposits',t('Paid into'),x),...(purse.length&&self?[{k:'from',l:t('Comes from'),t:'opts',o:[...purse.map(a=>['p'+a.id,a.name]),['',t('None of my accounts')]],v:'',hint:t('Only you see it. The balance of that account goes down by itself.')}]:[])],ok:x?t('Save'):t('Add'),
+   save:async o=>{o.person=+o.person;setBox('deposits',o);
+    if(o.from){if(o.person!==self)throw new Error(t('From your accounts only your own deposits can leave'));if(!o.account)throw new Error(t('Choose: {what}',{what:t('Paid into')}));await Own.transfer({from:o.from,to:'s'+o.account,amount:o.amount,note:o.note,date:o.date});return t('Deposit saved')}
+    delete o.from;await send('deposits',x,o);return t('Deposit saved')},del:drop('deposits',x,t('Deposit deleted'))});
 }
 function extForm(x){
   form({title:x?t('Edit one-off'):t('New one-off'),intro:t('It does not touch the budgets: it goes straight to the savings.'),fields:[{k:'amount',l:t('Amount'),t:'amount',v:x?.amount,hint:t('For extra income, such as interest or a gift, put a minus in front.')},{k:'note',l:t('Note'),t:'text',v:x?.note},dateField(x),boxField('extras',t('Account'),x)],
@@ -379,7 +390,7 @@ function meForm(){
   form({title:S.email?t('Email and password'):t('Add your email'),intro:S.email?'':t('It is used to get back in if you forget the password.'),fields:[{k:'email',l:t('Email'),t:'text',v:S.email},...(S.email?[{k:'password',l:t('New password'),t:'password',hint:t('Leave empty to keep the current one.')}]:[]),{k:'current',l:t('Current password'),t:'password',ac:'current-password'}],
    save:async o=>{await api('/api/me','PUT',o);return o.password?t('Saved: the other devices will have to sign in again'):t('Saved')}});
 }
-function logout(){form({title:t('Sign out'),fields:[{k:'everywhere',l:t('On all my devices'),t:'check',v:false}],ok:t('Sign out'),save:async o=>{await api('/api/logout','POST',o);Wealth.forget();asked=false;year=mon=null;fcat=acat=''}})}
+function logout(){form({title:t('Sign out'),fields:[{k:'everywhere',l:t('On all my devices'),t:'check',v:false}],ok:t('Sign out'),save:async o=>{await api('/api/logout','POST',o);Wealth.forget();Own.forget();asked=false;year=mon=null;fcat=acat=''}})}
 async function user(i,method){try{await api('/api/users/'+i,method);await load();toast(method==='PUT'?t('Now they can sign in'):t('Removed'))}catch(e){alertBox(e.message)}}
 async function mailTest(){toast(t('Sending…'));try{await api('/api/admin/mail-test','POST',{lang:LANG});toast(t('Sent to {email}',{email:S.email}))}catch(e){alertBox(e.message)}}
 function mailForm(){const m=Admin?.host?Admin:{host:'smtp.gmail.com',port:587,user:'',from:''};
@@ -399,7 +410,7 @@ function fullRestore(file,n){
     const j=await r.json().catch(()=>({}));
     if(r.status===409)throw new Error(t('This copy was made by a newer version: what this one does not know would be lost. To go on anyway tick the box above.'));
     if(!r.ok)throw new Error(j.error?t(j.error,j.params):t('Error {code}',{code:r.status}));
-    Admin=null;Setup.clear();Wealth.forget();asked=false;view='today';year=mon=null;fcat=acat='';return t('Copy restored')},
+    Admin=null;Setup.clear();Wealth.forget();Own.forget();asked=false;view='today';year=mon=null;fcat=acat='';return t('Copy restored')},
     [{k:'newer',l:t('Accept also a copy made by a newer version'),t:'check',v:false}]);
 }
 function pickFull(){const i=document.createElement('input');i.type='file';i.accept='.db';i.onchange=()=>{if(i.files[0])fullRestore(i.files[0])};i.click()}
@@ -450,18 +461,19 @@ function goBack(){
 const FORMS={tx:txForm,deposits:depForm,extras:extForm,transfers:moveForm,moves:moneyForm};
 const ACTS={restore:restoreFile,newcat:()=>catForm(),newfix:()=>fixForm(),newper:()=>perForm(),move:()=>moveForm(),money:()=>moneyForm(),settings:setForm,me:meForm,logout,mail:mailForm,nomail:noMail,mailtest:mailTest,fullcopy:()=>fullCopy(),fullrestore:pickFull,driveon:driveForm,driveoff:driveOff,drivetime:driveTime,drivenow:driveNow,apk:pickApk,noapk:noApk,balance:balanceForm,reset:resetForm};
 $('nav').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;render();scrollTo(0,0)}};
-$('add').onclick=()=>view==='accounts'?Wealth.on?Wealth.add():accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
+$('add').onclick=()=>Own.on&&(view==='movements'||view==='trends')?Own.add():view==='accounts'?Wealth.on?Wealth.add():accForm():view==='movements'?FORMS[seg]():txForm(null,view==='trends'&&acat?+acat:null);
 $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;
   if(!S)return;
   if(d.w)Wealth.click(d);
+  else if(d.o)Own.click(d);
   else if(d.act)ACTS[d.act]();
   else if(d.approve)user(d.approve,'PUT');
   else if(d.refuse)user(d.refuse,'DELETE');
   else if(S.empty)Setup.click(b);
   else if(d.go){view=d.go;Admin=null;render();scrollTo(0,0)}
-  else if(d.cat){acat=d.cat;view='trends';render();scrollTo(0,0)}
+  else if(d.cat){acat=d.cat;Own.on=false;view='trends';render();scrollTo(0,0)}
   else if(d.seg){seg=d.seg;render()}
-  else if(d.edit)FORMS[seg](S[seg].find(x=>x.id===+d.edit));
+  else if(d.edit){const x=S[seg].find(x=>x.id===+d.edit);x.tied!==undefined?Own.edit(x.tied):FORMS[seg](x)}
   else if(d.copy)fullCopy(d.copy);
   else if(d.back)fullRestore(null,d.back);
   else if(d.rec)recForm(S.recurring.find(r=>r.id===+d.rec));
@@ -471,11 +483,11 @@ $('view').onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.
   else if(d.per)perForm(per(+d.per))};
 $('view').oninput=e=>{if(S?.empty)Setup.input(e.target)};
 $('view').onkeydown=e=>{if(S?.empty&&e.key==='Enter'&&e.target.tagName==='INPUT'){e.preventDefault();document.querySelector('[data-nav="1"]').click()}};
-$('view').onchange=e=>{if(!S||S.empty)return;if(e.target.dataset.admin){setAdmin(e.target);return}if('online' in e.target.dataset){api('/api/admin/prices','PUT',{on:e.target.checked}).then(load).catch(x=>alertBox(x.message));return}const v=e.target.value;switch(e.target.id){
+$('view').onchange=e=>{if(!S||S.empty)return;if(e.target.dataset.admin){setAdmin(e.target);return}if('online' in e.target.dataset){api('/api/admin/prices','PUT',{on:e.target.checked}).then(load).catch(x=>alertBox(x.message));return}if(Own.change(e.target)){render();return}const v=e.target.value;switch(e.target.id){
   case'fmon':mon=v;break;case'fcat':fcat=v;break;case'acat':acat=v;break;case'fyear':year=+v;mon=null;load();return;default:return}render()};
 $('dlg').addEventListener('click',e=>{if(e.target===$('dlg'))$('dlg').close()});
 let rw=innerWidth;addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWidth;if(S&&!S.empty){if(view==='trends')charts();if(view==='accounts')Wealth.chart()}}});
 const refresh=()=>{if(!S||S.empty||document.hidden||$('dlg').open||['SELECT','INPUT'].includes(document.activeElement?.tagName)||document.querySelector('.tip'))return;load()};
 setInterval(refresh,30000);document.addEventListener('visibilitychange',refresh);
 locale();load();
-$('demo').onclick=async e=>{if(!e.target.closest('[data-demo]'))return;try{await api('/api/demo','POST',{who:S.users.findIndex(u=>u.name===S.me),fresh:true});Wealth.forget();Setup.clear();view='today';year=mon=null;fcat=acat='';await load();toast(t('Back to the first data'))}catch(x){alertBox(x.message)}};
+$('demo').onclick=async e=>{if(!e.target.closest('[data-demo]'))return;try{await api('/api/demo','POST',{who:S.users.findIndex(u=>u.name===S.me),fresh:true});Wealth.forget();Own.forget();Setup.clear();view='today';year=mon=null;fcat=acat='';await load();toast(t('Back to the first data'))}catch(x){alertBox(x.message)}};

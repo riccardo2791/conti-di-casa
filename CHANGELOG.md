@@ -2,7 +2,14 @@
 
 Every version has its own image, so going back is a matter of changing the tag in `docker-compose.yml`, for example `ghcr.io/riccardo2791/conti-di-casa:2.4.0`. Versions before 2.4.0 are found under the code in brackets, for example `:sha-404c0f3`. Download a copy of the data first.
 
-## v2.12.0 — 2027-01-02
+## v2.13.0 — 2027-01-02
+- Movements and Trends have two parts, *Shared* and *Personal*; only you receive what is in yours
+- Personal income, expenses with free labels, and transfers between your accounts, to the cash of your investments, and to or from the shared accounts; all of them can repeat by themselves
+- The balance of your personal accounts moves with their movements
+- A shared expense paid with your own money counts as an extra deposit, a personal expense paid by a shared account as an extra withdrawal
+- Personal statistics: income and expenses month by month, and how much goes into each label
+
+## v2.12.0 — 2027-01-02 (`2.12.0`)
 - Investment accounts can be in another currency: cash, securities and movements stay in it, and wealth shows them converted every day
 - Securities quoted in another currency can be added to any account, with the rate applied to each trade
 - The gain in the currency of the budget shows how much comes from the securities and how much from the exchange rate

@@ -1222,6 +1222,164 @@ class Ledger(unittest.TestCase):
         n = len(seen)
         self.assertEqual((self.call("/api/securities?q=IE00B4L5Y983")[0], self.ok("/api/prices", "POST", {})["asked"], len(seen)), (400, 0, n))
 
+    # ------------------------------------------------ one's own movements
+    def purse(self, name="Mine", amount=100000, kind="account", auth=None, **more):
+        return self.ok("/api/wealth", "POST", {"kind": kind, "name": name, "shared": False, "date": "2030-01-01", "amount": amount, **more}, **({"auth": auth} if auth else {}))["id"]
+
+    def own(self, kind, code=200, i=None, auth=None, **f):
+        c, d = self.call("/api/own/moves" + (f"/{i}" if i else ""), "PUT" if i else "POST", {"kind": kind, "amount": 1000, "date": "2030-01-10", "person": self.state()["people"][0]["id"], **f}, **({"auth": auth} if auth else {}))[:2]
+        self.assertEqual(c, code, d)
+        return json.loads(d).get("id")
+
+    def held(self, auth=None):
+        s = json.loads(self.call("/api/state", **({"auth": auth} if auth else {}))[1])
+        return {a["name"]: a["balance"] for a in s["own"]["accounts"]}
+
+    def check(self):
+        return self.state()["balance"]["check"]
+
+    def test_own_movements_move_the_balance(self):
+        a, b = self.purse(), self.purse("Savings", 50000, "deposit")
+        label = self.ok("/api/own/labels", "POST", {"name": "Lunches"})["id"]
+        self.assertEqual(self.ok("/api/own/labels", "POST", {"name": "lunches"})["id"], label)
+        self.own("in", to=f"p{a}", amount=200000)
+        i = self.own("out", **{"from": f"p{a}"}, amount=3000, label=label, note="Secret")
+        self.own("transfer", **{"from": f"p{a}"}, to=f"p{b}", amount=10000)
+        self.assertEqual(self.held(), {"Mine": 287000, "Savings": 60000})
+        w = {r["name"]: r["amount"] for r in self.wealth()["mine"]["rows"]}
+        self.assertEqual(w, {"Mine": 287000, "Savings": 60000})                     # the same figure in Wealth
+        self.own("out", i=i, **{"from": f"p{b}"}, amount=5000, label=label)
+        self.assertEqual(self.held(), {"Mine": 290000, "Savings": 55000})
+        self.assertEqual(self.ok(f"/api/own/labels/{label}", "DELETE")["result"], "archived")
+        self.ok(f"/api/own/moves/{i}", "DELETE")
+        self.assertEqual(self.held(), {"Mine": 290000, "Savings": 60000})
+        self.ok(f"/api/wealth/{a}", "PUT", {"kind": "account", "name": "Mine", "date": "2030-01-10", "amount": -500})     # the real balance, written by hand
+        self.assertEqual(self.held()["Mine"], -500)
+        self.own("in", to=f"p{a}", amount=700)
+        self.assertEqual((self.held()["Mine"], self.check()), (200, 0))
+        self.ok(f"/api/wealth/{b}", "DELETE")
+        self.assertEqual(self.held(), {"Mine": 200})                                # the other account does not change
+
+    def test_own_money_and_the_shared_accounts(self):
+        a, s = self.purse(), self.state()
+        bank, food, before = s["accounts"][0]["id"], s["cats"][0]["id"], s["accounts"][0]["balance"]
+        start = self.check()
+        i = self.own("transfer", **{"from": f"p{a}"}, to=f"s{bank}", amount=20000, note="January")
+        j = self.own("transfer", **{"from": f"s{bank}"}, to=f"p{a}", amount=3000)
+        k = self.own("common", **{"from": f"p{a}"}, common=food, amount=4000, note="Market", title="Extra deposit")
+        m = self.own("out", **{"from": f"s{bank}"}, amount=1500, note="Secret", title="Extra withdrawal")
+        s = self.state()
+        self.assertEqual(self.held(), {"Mine": 100000 - 20000 + 3000 - 4000})
+        self.assertEqual(s["accounts"][0]["balance"], before + 20000 - 3000 - 1500)
+        self.assertEqual(s["balance"]["check"], start)                              # the budget reconciles exactly as before
+        self.assertEqual([(d["amount"], d["note"], d["account"]) for d in s["deposits"]], [(-1500, "Extra withdrawal", bank), (4000, "Extra deposit", None), (-3000, "", bank), (20000, "January", bank)])
+        self.assertEqual([(x["amount"], x["note"], x["account"], x["tied"]) for x in s["tx"]], [(4000, "Market", None, k)])
+        self.assertEqual({x["id"]: (x["box_src"], x["box_dst"], x["common"]) for x in s["own"]["moves"]}, {i: (None, bank, None), j: (bank, None, None), k: (None, None, food), m: (bank, None, None)})
+        # the others see who and how much, not the account nor what it was for; and they cannot break the two halves
+        self.add_luca()
+        luca = {"auth": "Luca:secret-luca"}
+        seen = self.call("/api/state", **luca)[1]
+        for word in (b"Secret", b"Mine"):
+            self.assertNotIn(word, seen)
+        self.assertEqual({d["tied"] for d in json.loads(seen)["deposits"]}, {0})
+        dep = s["deposits"][-1]
+        for auth in ({}, luca):
+            self.assertEqual(self.call(f"/api/deposits/{dep['id']}", "PUT", {**dep, "amount": 1}, **auth)[0], 400)
+            self.assertEqual(self.call(f"/api/deposits/{dep['id']}", "DELETE", **auth)[0], 400)
+            self.assertEqual(self.call(f"/api/tx/{s['tx'][0]['id']}", "DELETE", **auth)[0], 400)
+        for method, body in (("DELETE", None), ("PUT", {"kind": "in", "to": f"p{a}", "amount": 1, "date": "2030-01-10"})):
+            self.assertEqual(self.call(f"/api/own/moves/{i}", method, body, **luca)[0], 400)
+        self.own("out", 400, auth="Luca:secret-luca", **{"from": f"p{a}"})
+        # changed and deleted from its own side, both halves follow
+        self.own("transfer", i=i, **{"from": f"p{a}"}, to=f"s{bank}", amount=25000)
+        self.assertEqual((self.state()["accounts"][0]["balance"], self.check()), (before + 20500, start))
+        for x in (i, j, k, m):
+            self.ok(f"/api/own/moves/{x}", "DELETE")
+        s = self.state()
+        self.assertEqual((s["deposits"], s["tx"], s["accounts"][0]["balance"], self.held()), ([], [], before, {"Mine": 100000}))
+
+    def test_own_money_to_investments(self):
+        self.dollars()
+        a, b = self.purse(), self.purse("Broker", 0, "investment")
+        usd = self.purse("Abroad", 0, "investment", currency="USD")
+        self.own("transfer", **{"from": f"p{a}"}, to=f"p{b}", amount=30000)
+        i = self.own("transfer", **{"from": f"p{b}"}, to=f"p{usd}", amount=9500)               # at 0.95
+        self.assertEqual(self.held(), {"Mine": 70000, "Broker": 20500, "Abroad": 10000})
+        self.own("transfer", i=i, **{"from": f"p{b}"}, to=f"p{usd}", amount=9500, there=9900)
+        self.assertEqual(self.held()["Abroad"], 9900)
+        op = self.folio(usd)["portfolio"]["ops"][0]
+        self.assertEqual((op["amount"], op["home"], op["tied"]), (9900, 9500, i))
+        self.assertEqual(self.call(f"/api/wealth/{usd}/ops/{op['id']}", "DELETE")[0], 400)
+        self.assertEqual(self.call(f"/api/wealth/{usd}/ops/{op['id']}", "PUT", {"kind": "deposit", "amount": 1, "date": "2030-01-10"})[0], 400)
+        self.ok(f"/api/wealth/{usd}", "DELETE")
+        self.assertEqual(self.held(), {"Mine": 70000, "Broker": 20500})
+
+    def test_own_movements_that_repeat(self):
+        a, s = self.purse(), self.state()
+        bank = s["accounts"][0]["id"]
+        self.own("in", to=f"p{a}", amount=200000, every=1, date="2030-01-31", note="Salary")
+        self.own("transfer", **{"from": f"p{a}"}, to=f"s{bank}", amount=50000, every=1, date="2030-01-10")
+        self.assertEqual(self.held(), {"Mine": 50000})                              # the one of today is done at once
+        type(self).day = dt.date(2030, 3, 31)
+        S.automatic()
+        S.automatic()
+        self.assertEqual(self.held(), {"Mine": 100000 + 3 * 200000 - 3 * 50000})
+        self.assertEqual([m["date"] for m in self.state()["own"]["moves"] if m["kind"] == "in"], ["2030-03-31", "2030-02-28", "2030-01-31"])
+        self.assertEqual(len([d for d in self.state()["deposits"]]), 3)
+        r = next(r for r in self.state()["own"]["rules"] if r["kind"] == "in")
+        self.add_luca()
+        self.assertEqual(self.call(f"/api/own/rules/{r['id']}", "DELETE", auth="Luca:secret-luca")[0], 400)
+        self.ok(f"/api/own/rules/{r['id']}", "DELETE")
+        self.assertEqual(len(self.state()["own"]["rules"]), 1)
+
+    def test_own_movements_refused(self):
+        a, s = self.purse(), self.state()
+        bank, other, food = s["accounts"][0]["id"], s["accounts"][1]["id"], s["cats"][0]["id"]
+        shared = self.ok("/api/wealth", "POST", {"kind": "deposit", "name": "Joint", "shared": True, "date": "2030-01-01", "amount": 1})["id"]
+        pension = self.purse("Pension", 1, "pension")
+        inv = self.purse("Inv", 1, "investment")
+        for kind, f in (("out", {"from": "x1"}), ("out", {}), ("out", {"from": f"p{a}", "amount": 0}), ("out", {"from": f"p{a}", "label": 99}), ("out", {"from": f"p{inv}"}), ("in", {"to": f"s{bank}"}), ("in", {"to": f"p{a}", "amount": -5}),
+                        ("transfer", {"from": f"p{a}", "to": f"p{a}"}), ("transfer", {"from": f"s{bank}", "to": f"s{other}"}), ("transfer", {"from": f"p{a}", "to": f"p{shared}"}), ("transfer", {"from": f"p{a}", "to": f"p{pension}"}),
+                        ("transfer", {"from": f"p{a}", "to": f"s{bank}", "person": 99}), ("common", {"from": f"s{bank}", "common": food}), ("common", {"from": f"p{a}", "common": 99}), ("common", {"from": f"p{a}", "common": food, "every": 1}),
+                        ("in", {"to": f"p{a}", "date": "2030-02-01"}), ("in", {"to": f"p{a}", "date": "2029-01-01"}), ("in", {"to": f"p{a}", "every": 13}), ("gift", {"to": f"p{a}"}), ("transfer", {"from": f"p{a}", "to": ["s1"]})):
+            self.own(kind, 400, **f)
+        self.assertEqual(self.state()["own"]["moves"], [])
+        self.assertEqual(self.call("/api/own/moves", "POST", {}, Cookie="x=1")[0], 401)
+
+    def test_own_movements_in_copies(self):
+        self.add_luca()
+        luca = "Luca:secret-luca"
+        a, l, bank = self.purse(), self.purse("HisOwn", 5000, auth=luca), self.state()["accounts"][0]["id"]
+        inv = self.purse("Broker", 0, "investment")
+        label = self.ok("/api/own/labels", "POST", {"name": "Lunches"})["id"]
+        self.own("out", **{"from": f"p{a}"}, amount=3000, label=label)
+        self.own("transfer", **{"from": f"p{a}"}, to=f"s{bank}", amount=20000)
+        self.own("transfer", **{"from": f"p{a}"}, to=f"p{inv}", amount=7000)
+        self.own("transfer", **{"from": f"p{a}"}, to=f"s{bank}", amount=100, every=1, date="2030-01-20")
+        n = self.own("transfer", auth=luca, **{"from": f"p{l}"}, to=f"s{bank}", amount=900, note="Shown")
+        self.own("transfer", auth=luca, **{"from": f"p{l}"}, to=f"s{bank}", amount=100, every=1, date="2030-01-20")
+        self.own("in", auth=luca, to=f"p{l}", amount=50, note="HisSecret")
+        before, his = self.held(), self.held(luca)
+        copy = self.call("/api/backup")[1]
+        for word in (b"HisSecret", b"HisOwn"):
+            self.assertNotIn(word, copy)
+        self.own("out", **{"from": f"p{a}"}, amount=1)
+        for _ in range(2):
+            self.ok("/api/restore?replace=1", "POST", copy)
+            self.assertEqual((self.held(), self.held(luca)), (before, his))
+            s, o = self.state(), json.loads(self.call("/api/state", auth=luca)[1])["own"]
+            self.assertEqual((len(s["own"]["moves"]), len(s["own"]["rules"]), len(s["own"]["labels"]), len(o["moves"]), len(o["rules"])), (3, 1, 1, 2, 1))
+            self.assertTrue(next(m for m in s["own"]["moves"] if m["amount"] == 20000)["box_dst"])
+        self.ok(f"/api/own/moves/{n}", "DELETE", auth=luca)                                     # still tied to its deposit
+        self.assertEqual(len(self.state()["deposits"]), 1)
+        for q in ("UPDATE own_moves SET kind='x'", "UPDATE own_moves SET amount='x'", "UPDATE own_rules SET every=0", "UPDATE own_rules SET next='<b>'", "UPDATE own_moves SET date='2031-01-01'"):
+            self.assertEqual(self.call("/api/restore?replace=1", "POST", self.tampered(q))[0], 400, q)
+        self.ok("/api/restore?replace=1", "POST", self.tampered("UPDATE own_moves SET deposit=NULL"))
+        full = self.call("/api/admin/full-copy?t=" + self.admin_ticket())[1]
+        self.ok("/api/admin/restore?t=" + self.admin_ticket(), "POST", full)
+        self.cookie = self.cookie_of("Anna", "secret-anna")
+        self.assertEqual((self.held(), self.held(luca)["HisOwn"]), (before, his["HisOwn"] + 900))
+
     def dollars(self, rates=((1, 0.90), (5, 0.80), (10, 0.95)), prices=()):
         """Made-up rates of January 2030, whatever is asked for; prices = {symbol: (currency, price)}"""
         def answer(path, q):
@@ -1411,10 +1569,10 @@ class Translations(unittest.TestCase):
         js = (APP / "static" / "i18n.js").read_text()
         known = {json.loads(k) for k in re.findall(r'^("(?:[^"\\]|\\.)*"):', js, re.M)}
         used = set()
-        for f in ("app.js", "setup.js", "login.js", "wealth.js"):
+        for f in ("app.js", "setup.js", "login.js", "wealth.js", "personal.js"):
             s = (APP / "static" / f).read_text()
             used |= {m.replace("\\'", "'") for m in re.findall(r"(?<![\w$.])t\('((?:[^'\\]|\\.)*)'", s)}
-        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + "".join((APP / f).read_text() for f in ("wealth.py", "drive.py", "portfolio.py", "market.py", "phone.py", "exchange.py"))
+        py = (APP / "server.py").read_text() + (APP / "users.py").read_text() + "".join((APP / f).read_text() for f in ("wealth.py", "drive.py", "portfolio.py", "market.py", "phone.py", "exchange.py", "personal.py"))
         used |= set(re.findall(r'(?:UserError|Unavailable|Refused|Newer|self\.fail)\((?:\d+, )?"([^"]+)"', py)) | set(re.findall(r'(?:v_int|v_cents|v_text|v_real)\([^\n]*?, "([A-Z][^"]+)"', py))
         self.assertEqual(sorted(used - known), [])
 

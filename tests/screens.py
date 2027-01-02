@@ -173,6 +173,56 @@ def visit(g, lang):
     folio = next(r for r in g.evaluate("api('/api/wealth')")["shared"]["rows"] if r["name"] == f"Dollars {lang}")
     check((folio["portfolio"]["currency"], folio["portfolio"]["cash"], folio["portfolio"]["total"], folio["amount"]) == ("USD", 50000, 110000, 99000), f"{lang}, an account in dollars counts in euro")
 
+    # one's own accounts
+    own = lambda: (tab("movements"), g.click('[data-o="on"]'), g.wait_for_timeout(200))
+    own()
+    if lang.startswith("en"):
+        picture("own-empty")
+    g.click("#add" if g.locator("#add").inner_text() in ("Add account", "Aggiungi conto") else '[data-o="off"]')
+    if not g.evaluate("document.querySelector('#dlg').open"):
+        wealth()
+        g.click("#add")
+        fill(kind="account", whose="mine")
+        g.click("#dlg .main")
+        g.wait_for_timeout(300)
+    fill(amount="1000", name=f"Purse {lang}")
+    save("a personal account")
+    figure = lambda: next(a["balance"] for a in g.evaluate("api('/api/state')")["own"]["accounts"] if a["name"] == f"Purse {lang}")
+    purse, bank = (next(a["id"] for a in w if a["name"] == n) for w, n in ((state()["own"]["accounts"], f"Purse {lang}"), (state()["accounts"], "Bank")))
+    own()
+    g.click('[data-o="seg"][data-k="out"]')
+    g.click("#add")
+    fill(amount="12,50" if lang == "it-IT" else "12.50", fresh=f"Lunches {lang}", note="Pizza", **{"from": f"p{purse}"})
+    picture("own-expense")
+    save("a personal expense with a new label")
+    g.click('[data-o="seg"][data-k="in"]')
+    g.click("#add")
+    fill(amount="300", to=f"p{purse}")
+    save("a salary")
+    g.click('[data-o="seg"][data-k="transfer"]')
+    g.click("#add")
+    fill(amount="200", to=f"s{bank}", every="1", **{"from": f"p{purse}"})
+    picture("own-transfer")
+    save("a transfer to the shared account that repeats")
+    g.click('[data-o="off"]')
+    g.click("[data-seg=tx]")
+    g.click("#add")
+    food = next(c["id"] for c in state()["cats"] if c["name"] == "Food")
+    fill(amount="40", cat=str(food), account=f"p{purse}", note="Own pocket")
+    picture("expense-own-pocket")
+    save("a shared expense paid with one's own money")
+    check((figure(), state()["balance"]["check"]) == (100000 - 1250 + 30000 - 20000 - 4000, 0), f"{lang}, personal and shared balances agree")
+    g.click('button.row:has-text("Own pocket")')
+    check(g.locator("#dlg .opts input[name=account]:checked").get_attribute("value") == f"p{purse}", f"{lang}, its window opens with the personal account")
+    fill(amount="50")
+    save("the same expense, changed")
+    g.click("[data-seg=deposits]")
+    picture("deposits-tied")
+    g.click("#add")
+    fill(amount="60", account=str(bank), **{"from": f"p{purse}"})
+    save("a deposit that leaves a personal account")
+    check((figure(), state()["balance"]["check"]) == (97750, 0), f"{lang}, the deposit moves both")
+
     tab("budget")
     g.click("[data-go=admin]")
     with g.expect_file_chooser() as c:
@@ -183,9 +233,11 @@ def visit(g, lang):
     save("a new version of the app")
     g.evaluate("""fetch('/api/app',{headers:{'X-Conti-Phone':'0f8fad5b-d9cb-469f-a165-70867728950e','X-Conti-Code':'4','X-Conti-Version':'1.3.0','X-Conti-Model':'Pixel 8'}})""")
 
-    places = {"today": lambda: tab("today"), "trends": lambda: tab("trends"), "budget": lambda: tab("budget"), "accounts": lambda: (wealth(), g.click('[data-w="off"]')),
+    places = {"today": lambda: tab("today"), "trends": lambda: (tab("trends"), g.click('[data-o="off"]')), "own trends": lambda: (tab("trends"), g.click('[data-o="on"]')),
+              **{f"own {s}": lambda s=s: (own(), g.click(f'[data-o="seg"][data-k="{s}"]')) for s in ("out", "in", "transfer")},
+              "budget": lambda: tab("budget"), "accounts": lambda: (wealth(), g.click('[data-w="off"]')),
               "administration": lambda: (tab("budget"), g.click("[data-go=admin]"), g.wait_for_timeout(500)),
-              **{f"movements {s}": lambda s=s: (tab("movements"), g.click(f"[data-seg={s}]")) for s in ("tx", "deposits", "extras", "transfers", "moves")},
+              **{f"movements {s}": lambda s=s: (tab("movements"), g.click('[data-o="off"]'), g.click(f"[data-seg={s}]")) for s in ("tx", "deposits", "extras", "transfers", "moves")},
               **{f"wealth {s}": lambda s=s: (wealth(), g.click(f'[data-k="{s}"]')) for s in ("shared", "mine", "both")},
               "portfolio in dollars": lambda: (wealth(), g.click('[data-k="shared"]'), g.click(f'button.row:has-text("Dollars {lang}")')),
               "portfolio": lambda: (wealth(), g.click('[data-k="shared"]'), g.click(f'button.row:has-text("Broker {lang}")'))}
@@ -199,7 +251,7 @@ def visit(g, lang):
             b = g.locator("#view button, #add").nth(i)
             if not b.is_visible() or LEAVE.search(b.inner_text()) or b.get_attribute("data-go") or b.get_attribute("data-seg") or b.get_attribute("data-k") in ("shared", "mine", "both"):
                 continue
-            if b.get_attribute("data-w") in ("on", "off", "back", "skip", "prices", "scope"):
+            if b.get_attribute("data-w") in ("on", "off", "back", "skip", "prices", "scope") or b.get_attribute("data-o") in ("on", "off", "seg", "acc", "see"):
                 continue
             b.evaluate("b=>b.click()")
             g.wait_for_timeout(60)

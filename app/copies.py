@@ -9,6 +9,7 @@ import re
 import sqlite3
 
 import exchange
+import personal
 import portfolio
 from wealth import KINDS as WEALTH
 
@@ -112,7 +113,7 @@ def read(path):
             found["wealth"] = [[dict(r) for r in src.execute(f"SELECT * FROM {t}")] for t in ("wealth", "wealth_values", "wealth_months")]
             if {"holdings", "prices", "ops", "plans"} <= set(made):
                 found["portfolio"] = {t: [dict(r) for r in src.execute(f"SELECT * FROM {t} ORDER BY rowid")] for t in ("holdings", "prices", "ops", "plans")}
-            for t in ("recurring", "fixed_targets", "rates"):
+            for t in ("recurring", "fixed_targets", "rates") + personal.TABLES:
                 if t in made:
                     found[t] = [dict(r) for r in src.execute(f"SELECT * FROM {t}")]
         return found
@@ -169,7 +170,7 @@ def write_wealth(con, found, me, today):
     What the others keep for themselves is neither read nor touched. An empty server (me = None) takes everything back.
     """
     if "wealth" not in found:
-        return                                             # a copy made before v2.7 says nothing about it
+        return False                                       # a copy made before v2.7 says nothing about it
     rows, values, totals = found["wealth"]
     names = {}
     if "users" in found:
@@ -179,6 +180,11 @@ def write_wealth(con, found, me, today):
     take = [(r, r["owner"] and here.get(names.get(r["owner"]))) for r in rows]
     take = [(r, owner) for r, owner in take if r["owner"] is None or owner]
     con.execute("DELETE FROM wealth WHERE owner IS NULL")
+    whose = {u: here[n] for u, n in names.items() if n in here}
+    replaced = me and (any(owner for _, owner in take) or any(whose.get(r["owner"]) for t in personal.TABLES for r in found.get(t, [])))
+    if replaced:
+        for t in personal.TABLES:
+            con.execute(f"DELETE FROM {t} WHERE owner=?", (me["id"],))
     if me and any(owner for _, owner in take):
         con.execute("DELETE FROM wealth WHERE owner=?", (me["id"],))
     con.execute("DELETE FROM wealth_months")
@@ -188,11 +194,11 @@ def write_wealth(con, found, me, today):
         new[r["id"]] = con.execute("INSERT INTO wealth(owner,name,kind,day,until,emergency,note,pos,currency) VALUES(?,?,?,?,?,?,?,?,?)",
                                    (owner, text(r["name"], 80), r["kind"], r["day"], None if r["until"] is None else date(r["until"]),
                                     int(r["emergency"] == 1), text(r["note"] or ""), value("wealth", "pos", "INTEGER", r["pos"]), money(r.get("currency")) if r["kind"] == "investment" else None)).lastrowid
-    full = {}
+    full, kinds = {}, {r["id"]: r["kind"] for r, _ in take}
     for v in values:
         if v["item"] in new:
             amount, rate, payment = (value("wealth_values", k, t, v[k]) for k, t in (("amount", "INTEGER"), ("rate", "REAL"), ("payment", "INTEGER")))
-            need(amount is not None and amount >= 0 and 0 <= rate <= 50 and payment >= 0 and date(v["date"]) <= today.isoformat())
+            need(amount is not None and (amount >= 0 or kinds[v["item"]] == "account") and 0 <= rate <= 50 and payment >= 0 and date(v["date"]) <= today.isoformat())
             con.execute("INSERT INTO wealth_values(item,date,amount,rate,payment,at) VALUES(?,?,?,?,?,?)",
                         (new[v["item"]], date(v["date"]), amount, rate, payment, value("wealth_values", "at", "REAL", v.get("at"))))
             full[v["item"]] = full.get(v["item"]) or bool(payment)
@@ -200,13 +206,14 @@ def write_wealth(con, found, me, today):
     for m in totals:
         con.execute("INSERT INTO wealth_months(month,accounts,other) VALUES(?,?,?)",
                     (month(m["month"]), value("wealth_months", "accounts", "INTEGER", m["accounts"]), value("wealth_months", "other", "INTEGER", m.get("other", 0))))
-    write_portfolio(con, found.get("portfolio"), new, today)
+    write_personal(con, found, whose, new, write_portfolio(con, found.get("portfolio"), new, today), today)
     for r in found.get("rates", []):
         if con.execute("SELECT 1 FROM wealth WHERE currency=? UNION SELECT 1 FROM holdings WHERE quoted=?", (money(r["currency"]),) * 2).fetchone():
             con.execute("INSERT OR REPLACE INTO rates VALUES(?,?,?,?)", (r["currency"], money(r["base"]), date(r["date"]), number(r["rate"], 1e-9, 1e9, True)))
     for r in found.get("fixed_targets", []):
         if r["item"] in new and con.execute("SELECT 1 FROM wealth WHERE id=? AND owner IS NULL AND kind='investment'", (new[r["item"]],)).fetchone():
             con.execute("INSERT INTO fixed_targets VALUES(?,?,?)", (number(r["fixed"]), new[r["item"]], month(r["next"])))
+    return replaced
 
 
 def money(v):
@@ -222,8 +229,8 @@ def number(v, low=1, high=LIMIT, real=False):
 def write_portfolio(con, found, items, today):
     """What is inside the investment accounts that have been taken. Numbers are given again: theirs may belong to others here."""
     if not found:
-        return
-    new = {}
+        return {}
+    new, made = {}, {}
     for h in found["holdings"]:
         if h["item"] in items:
             need(h["class"] in portfolio.CLASSES and re.fullmatch(r"[A-Z0-9.^=\-]{0,24}", h["symbol"] or "", re.ASCII) and re.fullmatch(r"([A-Z]{2}[A-Z0-9]{9}[0-9])?", h["isin"] or "", re.ASCII))
@@ -240,10 +247,10 @@ def write_portfolio(con, found, items, today):
         trade = o["kind"] in portfolio.TRADES
         need(not trade or o["holding"] is not None)
         extra = o.get("extra") if con.execute("SELECT 1 FROM extras WHERE id=?", (o.get("extra") if isinstance(o.get("extra"), int) else None,)).fetchone() else None
-        con.execute("INSERT INTO ops(item,holding,date,kind,units,price,amount,fee,tax,note,auto,at,extra,fx,home) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        made[o["id"]] = con.execute("INSERT INTO ops(item,holding,date,kind,units,price,amount,fee,tax,note,auto,at,extra,fx,home) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (items[o["item"]], new.get(o["holding"]), date(o["date"]), o["kind"], number(o["units"], 1e-6, 1e9, True) if trade else None, number(o["price"], 1e-9, 1e9, True) if trade else None,
                      number(o["amount"], 0), number(o["fee"], 0), number(o["tax"], 0), text(o["note"] or ""), int(o["auto"] == 1), number(o["at"], 0, LIMIT, True), extra,
-                     None if o.get("fx") is None else number(o["fx"], 1e-9, 1e9, True), None if o.get("home") is None else number(o["home"], 0)))
+                     None if o.get("fx") is None else number(o["fx"], 1e-9, 1e9, True), None if o.get("home") is None else number(o["home"], 0))).lastrowid
     for h in new.values():
         portfolio.check_units(con, h)
     for p in found["plans"]:
@@ -251,3 +258,47 @@ def write_portfolio(con, found, items, today):
             need(p["holding"] in new and isinstance(p["time"], str) and re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", p["time"], re.ASCII) and p["next"] >= "2000")
             con.execute("INSERT INTO plans(item,holding,amount,day,time,fee,whole,next) VALUES(?,?,?,?,?,?,?,?)",
                         (items[p["item"]], new[p["holding"]], number(p["amount"]), number(p["day"], 1, 31), p["time"], number(p["fee"], 0), int(p["whole"] == 1), month(p["next"])))
+    return made
+
+
+def write_personal(con, found, whose, items, ops, today):
+    """The movements of one's own accounts. whose = {user in the copy: user here}, only for those who may be taken."""
+    def one(table, i):
+        return i is not None and con.execute(f"SELECT 1 FROM {table} WHERE id=?", (number(i),)).fetchone() is not None
+
+    def own(i, owner):
+        n = items.get(i)
+        return n if n and con.execute("SELECT 1 FROM wealth WHERE id=? AND owner=?", (n, owner)).fetchone() else None
+    labels = {}
+    for r in found.get("own_labels", []):
+        if r["owner"] in whose:
+            labels[r["id"]] = whose[r["owner"]], con.execute("INSERT INTO own_labels(owner,name,archived) VALUES(?,?,?)", (whose[r["owner"]], text(r["name"], 40), int(r["archived"] == 1))).lastrowid
+    used = set()
+    for r in found.get("own_moves", []):
+        owner = whose.get(r["owner"])
+        if not owner:
+            continue
+        need(r["kind"] in personal.MOVES and date(r["date"]) <= today.isoformat())
+        ties = []
+        for table, k in (("deposits", "deposit"), ("tx", "tx")):            # the other half has to be there, with the same date and amount
+            o = con.execute(f"SELECT date,ABS(amount) FROM {table} WHERE id=?", (number(r[k]),)).fetchone() if r[k] is not None else None
+            good = o and tuple(o) == (r["date"], abs(r["amount"])) and (k, r[k]) not in used
+            used.add((k, r[k]))
+            ties.append(r[k] if good else None)
+        label = labels.get(r["label"])
+        con.execute("INSERT INTO own_moves(owner,date,kind,src,dst,amount,label,note,auto,at,deposit,tx,op_out,op_in) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (owner, r["date"], r["kind"], own(r["src"], owner), own(r["dst"], owner), number(r["amount"], -LIMIT), label[1] if label and label[0] == owner else None,
+                     text(r["note"] or ""), int(r["auto"] == 1), number(r["at"], 0, LIMIT, True), *ties, ops.get(r["op_out"]), ops.get(r["op_in"])))
+    for r in found.get("own_rules", []):
+        owner = whose.get(r["owner"])
+        if not owner:
+            continue
+        need(r["kind"] in ("in", "out", "transfer") and date(r["next"]) >= "2000")
+        src, dst = own(r["src"], owner), own(r["dst"], owner)
+        if (r["src"] and not src) or (r["dst"] and not dst) or any(r[k] is not None and not one(t, r[k]) for t, k in (("accounts", "box_src"), ("accounts", "box_dst"), ("people", "person"))):
+            continue
+        need(bool(src or r["box_src"]) == (r["kind"] != "in") and bool(dst or r["box_dst"]) == (r["kind"] != "out") and not (r["box_src"] and r["box_dst"]) and (r["person"] or not (r["box_src"] or r["box_dst"])))
+        label = labels.get(r["label"])
+        con.execute("INSERT INTO own_rules(owner,kind,src,dst,box_src,box_dst,person,amount,label,note,title,day,every,next) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (owner, r["kind"], src, dst, r["box_src"], r["box_dst"], r["person"], number(r["amount"], -LIMIT), label[1] if label and label[0] == owner else None,
+                     text(r["note"] or ""), text(r["title"] or "", 40), number(r["day"], 1, 31), number(r["every"], 1, 12), r["next"]))

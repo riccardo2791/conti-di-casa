@@ -11,6 +11,8 @@ const Wealth=(()=>{
   const pct=()=>W.share+'%',rate=v=>new Intl.NumberFormat(LOCALE(),{maximumFractionDigits:3}).format(v);
   const me={on:false,tabs,view:page,shown,chart,click,form,forget(){W=null;me.on=false;scope='shared';folio=null},back(){if(!folio)return false;folio=null;return true},
     add(){folio?pick():form()},addLabel:()=>folio?t('Add security'):t('Add item')};
+  /* from Movements: a first account of one's own */
+  me.addOwn=async()=>{try{W??=await api('/api/wealth');edit(null,'account',false)}catch(e){if(!e.login)alertBox(e.message)}};
   const COLORS={available:'--g1',invested:'--g2',locked:'--g3',home:'--g4',other:'--g5'};
 
   function tabs(){return `<div class="tabs"><button data-w="off" aria-pressed="${!me.on}">${t('Shared cash')}</button><button data-w="on" aria-pressed="${me.on}">${t('Total wealth')}</button></div>`}
@@ -66,11 +68,12 @@ const Wealth=(()=>{
   function open(r){
     const D=$('dlg'),p=r.plan,L=(a,b)=>`<div class="row"><span>${a}</span><span class="amt">${b}</span></div>`;
     D.innerHTML=`<form method="dialog"><h2 id="dt">${esc(r.name)}</h2><p class="mut" style="margin:-8px 0 0">${KIND()[r.kind]}, ${r.shared?t('shared'):t('personal')}</p>
-      <div class="sheet">${L(debt(r.kind)?t('Left to pay today'):t('Value'),eur(Math.abs(r.amount)))}${r.payment?L(t('Instalment'),eur(r.payment))+L(t('Interest rate'),rate(r.rate)+'%'):''}
+      <div class="sheet">${L(debt(r.kind)?t('Left to pay today'):t('Value'),eur(debt(r.kind)?Math.abs(r.amount):r.amount))}${r.payment?L(t('Instalment'),eur(r.payment))+L(t('Interest rate'),rate(r.rate)+'%'):''}
       ${p?L(t('Next instalment'),day(p.next.date))+L(t('Of which capital'),eur(p.next.capital))+L(t('Of which interest'),eur(p.next.interest))+L(t('Last instalment'),mname(p.end.slice(0,7)))+L(t('Interest still to pay'),eur0(p.interest)):''}</div>
       ${p?`<figure class="sheet"><figcaption>${t('Left to pay at the end of each year')}</figcaption><div id="w3"></div></figure>`:''}
       <div><div class="l mut small" style="margin-bottom:4px">${t('Values written so far')}</div><div class="sheet vals">${[...r.values].reverse().map(v=>`<div class="row"><span>${day(v.date)}<br><b>${eur(v.amount)}</b></span>${r.values.length>1?`<button type="button" class="danger small" data-v="${v.date}">${t('Delete')}</button>`:''}</div>`).join('')}</div></div>
-      <div class="err" role="alert"></div><div class="foot"><button value="x">${t('Close')}</button><button type="button" class="main" data-change>${t('Update')}</button></div></form>`;
+      <div class="err" role="alert"></div><div class="foot"><button value="x">${t('Close')}</button>${!r.shared&&['account','deposit'].includes(r.kind)?`<button type="button" data-moves>${t('Movements')}</button>`:''}<button type="button" class="main" data-change>${t('Update')}</button></div></form>`;
+    D.querySelector('[data-moves]')?.addEventListener('click',()=>Own.open(r.id));
     D.querySelector('[data-change]').onclick=()=>form(r);
     D.querySelectorAll('[data-v]').forEach(b=>{let armed=0;b.onclick=async()=>{if(!armed){armed=1;b.textContent=t('Tap again to confirm');return}
       try{await api(`/api/wealth/${r.id}/${b.dataset.v}`,'DELETE');W=await api('/api/wealth');render();open(item(r.id));toast(t('Value deleted'))}catch(e){D.querySelector('.err').textContent=e.message}}});
@@ -86,7 +89,7 @@ const Wealth=(()=>{
     const d=debt(kind),hints={home:t('What it would sell for today. Once a year is enough.'),investment:t('Only the money not invested, as your broker shows it. The securities are added afterwards.'),pension:t('From the last statement.')};
     window.form({title:r?esc(r.name):KIND()[kind],intro:r?'':shared?t('Shared: everyone in the app sees it.'):t('Only mine: the others do not see it.'),fields:[
       ...(!r&&kind==='investment'?[{k:'currency',l:t('Currency of the account'),t:'select',o:[...new Set([S.currency,...CURRENCIES])].map(c=>[c,c]),v:S.currency,hint:t('Choose the one your broker keeps the cash in. In your wealth it is converted every day.')}]:[]),
-      {k:'amount',cur:r?.portfolio?.currency,l:d?t('Left to pay'):kind==='investment'?t('Cash in the account'):t('Value'),t:'amount',opt:kind==='investment',v:r?r.portfolio?r.portfolio.cash:Math.abs(r.whole):null,hint:d?t('The capital left after the last instalment paid, as in the bank\'s plan.'):hints[kind]||''},
+      {k:'amount',cur:r?.portfolio?.currency,l:d?t('Left to pay'):kind==='investment'?t('Cash in the account'):t('Value'),t:'amount',opt:kind==='investment',v:r?r.portfolio?r.portfolio.cash:kind==='account'?r.whole:Math.abs(r.whole):null,hint:d?t('The capital left after the last instalment paid, as in the bank\'s plan.'):hints[kind]||''},
       ...(kind==='investment'&&(!r||r.portfolio.currency)?[{k:'fx',l:t('Exchange rate (optional)'),t:'text',mode:'decimal',hint:r?fxHint(r.portfolio.currency):t('Only if the account is in another currency. It is looked up by itself: write it only to correct it.')}]:[]),
       {k:'date',l:t('On the day'),t:'date',v:W.today,min:'1970-01-01',max:W.today,hint:r?t('The values of the earlier dates stay in the history.'):''},
       {k:'name',l:t('Name'),t:'text',v:r?.name??(kind==='home'?t('House'):kind==='mortgage'?t('Mortgage'):'')},
@@ -178,7 +181,7 @@ const Wealth=(()=>{
     const p=r.portfolio,plan=()=>p.plans.find(x=>x.id===+d.id);
     if(d.w==='cash'||d.w==='settings')edit(r,r.kind,r.shared);
     else if(d.w==='op')opForm(r,d.k);
-    else if(d.w==='edit'){const o=p.ops.find(x=>x.id===+d.id);opForm(r,o.kind,o)}
+    else if(d.w==='edit'){const o=p.ops.find(x=>x.id===+d.id);if(o.tied){Own.edit(o.tied);return}opForm(r,o.kind,o)}
     else if(d.w==='holding')holdingView(r,at(r,d.id));
     else if(d.w==='newplan')planForm(r);
     else if(d.w==='plan')planForm(r,plan());

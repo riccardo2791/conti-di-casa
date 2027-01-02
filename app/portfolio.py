@@ -142,10 +142,11 @@ def describe(con, w, today):
             "units": units, "cost": cost, "value": value, "gain": value - cost, "earned": earned, "income": income, "used": bool(h["ops"]),
             "average": cost / units / (1 if h["per100"] else 100) if units else None, "price": p and p[1], "priced": p and p[0]})
     split = {c: sum(r["value"] for r in rows if r["class"] == c) for c in CLASSES}
+    ties = {r[k]: r["id"] for r in con.execute("SELECT id,op_out,op_in FROM own_moves WHERE op_out IS NOT NULL OR op_in IS NOT NULL") for k in ("op_out", "op_in") if r[k]}
     return {"currency": w.get("currency") if w["fx"] else None, "rate": mine, "rated": w["fx"] and (w["fx"][0] or [None])[-1], "total": cash + sum(r["value"] for r in rows),
             "cash": cash, "holdings": rows, "split": split, "cost": sum(r["cost"] for r in rows), "gain": sum(r["gain"] for r in rows),
             "earned": sum(r["earned"] for r in rows), "income": sum(effect(o) for o in w["ops"] if o["kind"] == "income"),
-            "ops": [{k: o[k] for k in ("id", "holding", "date", "kind", "units", "price", "amount", "fee", "tax", "note", "auto", "extra", "fx", "home")} for o in reversed(w["ops"])],
+            "ops": [{k: o[k] for k in ("id", "holding", "date", "kind", "units", "price", "amount", "fee", "tax", "note", "auto", "extra", "fx", "home")} | {"tied": ties.get(o["id"])} for o in reversed(w["ops"])],
             "plans": [dict(r) | {"when": moment(r).isoformat(timespec="minutes")} for r in con.execute("SELECT * FROM plans WHERE item=? ORDER BY id", (w["id"],))],
             "sources": [dict(r) for r in con.execute("SELECT fixed.name,fixed.day FROM fixed_targets JOIN fixed ON fixed.id=fixed WHERE item=?", (w["id"],))]}
 

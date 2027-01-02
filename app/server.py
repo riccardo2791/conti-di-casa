@@ -31,6 +31,7 @@ import demo
 import drive
 import exchange
 import market
+import personal
 import phone
 import portfolio
 import users
@@ -71,10 +72,11 @@ APP_FILES = {
     "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
     "/login.js": ("login.js", "text/javascript; charset=utf-8"),
     "/wealth.js": ("wealth.js", "text/javascript; charset=utf-8"),
+    "/personal.js": ("personal.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
 }
-VERSION = "2.12.0"
+VERSION = "2.13.0"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
@@ -160,6 +162,7 @@ def init_db():
         con.executescript(portfolio.SCHEMA)
         con.executescript(phone.SCHEMA)
         con.executescript(exchange.SCHEMA)
+        con.executescript(personal.SCHEMA)
         # before v2.8 and v2.12
         for table, column in (("wealth_values", "at REAL"), ("wealth_months", "other INTEGER NOT NULL DEFAULT 0"), ("wealth", "currency TEXT"),
                               ("holdings", "quoted TEXT"), ("ops", "fx REAL"), ("ops", "home INTEGER")):
@@ -284,6 +287,7 @@ def automatic():
         if get(con, "start") is None:
             return
         portfolio.run_transfers(con, today(), now())
+        personal.run(con, today(), now())
         plans, base, web = portfolio.due(con, clock()), exchange.base(con), online(con)
     for p in plans:
         key = (p["id"], p["next"])
@@ -491,6 +495,7 @@ def restore(data, me=None, full=False, newer=False):
             con.execute("BEGIN IMMEDIATE")
             con.execute("PRAGMA defer_foreign_keys=ON")
             fresh = full or not users.anyone(con)
+            kept = None if fresh else personal.set_aside(con)
             wipe(con)
             if full:
                 con.execute("DELETE FROM wealth")
@@ -499,7 +504,9 @@ def restore(data, me=None, full=False, newer=False):
                 con.execute("DELETE FROM users")
             copies.write(con, found, fresh)
             copies.write_recurring(con, found)
-            copies.write_wealth(con, found, None if fresh else me, today())
+            replaced = copies.write_wealth(con, found, None if fresh else me, today())
+            if kept:
+                personal.put_back(con, kept, me["id"] if replaced else None)
             if get(con, "start") is None:
                 raise copies.Bad()
             json.dumps([state(con, None), wealth.report(con, me["id"] if me else None, today())])             # a copy that cannot be shown is not accepted
@@ -672,7 +679,7 @@ def move_start(con, start):
     if not is_month(start) or start > add_months(ym(today()), 1) or start < add_months(ym(today()), -120):
         raise UserError("Invalid month")
     first = con.execute("SELECT MIN(d) m FROM (SELECT MIN(date) d FROM tx UNION ALL SELECT MIN(date) FROM deposits "
-                        "UNION ALL SELECT MIN(date) FROM extras UNION ALL SELECT MIN(date) FROM transfers UNION ALL SELECT MIN(date) FROM moves)").fetchone()["m"]
+                        "UNION ALL SELECT MIN(date) FROM own_moves UNION ALL SELECT MIN(date) FROM extras UNION ALL SELECT MIN(date) FROM transfers UNION ALL SELECT MIN(date) FROM moves)").fetchone()["m"]
     if first and start > first[:7]:
         raise UserError("There are movements before that month")
     for table, key in (("budgets", "cat"), ("fixed_amounts", "fixed"), ("terms", "person")):
@@ -712,6 +719,9 @@ def state(con, user, year=None):
     a, b = f"{s['year']}-01-01", f"{s['year']}-12-31"
     for t in ("tx", "deposits", "extras", "transfers", "moves"):
         s[t] = [dict(r) for r in con.execute(f"SELECT * FROM {t} WHERE date BETWEEN ? AND ? ORDER BY date DESC,id DESC", (a, b))]
+    personal.tie(con, user and user["id"], s["tx"], "tx")
+    personal.tie(con, user and user["id"], s["deposits"], "deposit")
+    s["own"] = personal.state(con, user["id"], user["name"], s["year"], today()) if user else None
     s["recurring"] = [dict(r) for r in con.execute("SELECT * FROM recurring ORDER BY next,id")]
     s["targets"] = [dict(r) for r in con.execute("SELECT id,name,currency FROM wealth WHERE owner IS NULL AND kind='investment' ORDER BY pos,id")]
     goes = {r["fixed"]: r["item"] for r in con.execute("SELECT fixed,item FROM fixed_targets")}
@@ -764,6 +774,8 @@ def save_entry(con, kind, i, b, user):
         q = f"INSERT INTO {kind}({','.join(f)}) VALUES({','.join('?' * len(f))})"
         return con.execute(q, tuple(f.values())).lastrowid
     exists(con, kind, i)
+    if kind in HALVES:
+        personal.free(con, HALVES[kind], i)
     con.execute(f"UPDATE {kind} SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), i))
     if kind == "extras":         # the other half of a payment into an investment account
         o = con.execute("SELECT id,kind FROM ops WHERE extra=?", (i,)).fetchone()
@@ -772,6 +784,63 @@ def save_entry(con, kind, i, b, user):
         if o:
             con.execute("UPDATE ops SET date=?,amount=? WHERE id=?", (f["date"], abs(f["amount"]), o["id"]))
     return i
+
+
+HALVES = {"deposits": "deposit", "tx": "tx"}
+
+
+def side(con, user, v, cash=True):
+    """(own account, shared account): "p12" is an item of one's own wealth, "s3" an account of the budget."""
+    m = re.fullmatch(r"([ps])([0-9]{1,12})", v if isinstance(v, str) else "", re.ASCII)
+    if not m:
+        raise UserError("Missing: {what}", what="Account")
+    i = int(m.group(2))
+    if m.group(1) == "s":
+        return None, exists(con, "accounts", i)
+    w = wealth.find(con, user["id"], i)
+    if w["owner"] is None or w["kind"] not in personal.ACCOUNTS or not cash and w["kind"] == "investment":
+        raise UserError("Invalid request")
+    return i, None
+
+
+def save_personal(con, user, what, i, b):
+    """A movement of one's own accounts, once (moves) or repeated (rules)."""
+    me, kind = user["id"], b.get("kind")
+    if what == "labels":
+        return personal.save_label(con, me, i, v_text(b.get("name"), n=40))
+    if kind not in personal.MOVES:
+        raise UserError("Invalid request")
+    f = dict.fromkeys(("src", "dst", "box_src", "box_dst", "person", "common", "label", "there"))
+    f.update(kind=kind, amount=v_cents(b.get("amount"), zero=False, neg=kind in ("out", "common")), note=v_text(b.get("note"), "Note", False, 120), title=v_text(b.get("title"), "Note", False, 40))
+    if kind != "in":
+        f["src"], f["box_src"] = side(con, user, b.get("from"), cash=kind == "transfer")
+    if kind in ("in", "transfer"):
+        f["dst"], f["box_dst"] = side(con, user, b.get("to"), cash=kind == "transfer")
+    if kind in ("in", "common") and (f["box_src"] or f["box_dst"]):
+        raise UserError("Invalid request")
+    if f["box_src"] and f["box_dst"]:
+        raise UserError("Between two shared accounts use Movements, Shared")
+    if f["src"] and f["src"] == f["dst"]:
+        raise UserError("Choose two different accounts")
+    if kind == "common":
+        f["common"] = exists(con, "categories", b.get("common"))
+    if kind == "common" or f["box_src"] or f["box_dst"]:
+        f["person"] = exists(con, "people", b.get("person"))
+    if kind == "out" and b.get("label") is not None:
+        f["label"] = personal.mine(con, "own_labels", me, b["label"] if isinstance(b["label"], int) else 0)["id"]
+    if b.get("there"):
+        f["there"] = v_cents(b["there"], zero=False)
+    every = v_int(b.get("every") or 0, 0, 12, "Repeats every")
+    if what == "moves" and (i or not every):
+        return personal.record(con, me, user["name"], f, v_date(con, b.get("date")), now(), i)
+    if kind == "common" or not every:
+        raise UserError("Invalid request")
+    date = clean_day(b.get("date"), ahead=366)
+    if date < max(get(con, "start") + "-01", (today() if i else today() - dt.timedelta(days=31)).isoformat()):
+        raise UserError("The next date cannot be in the past")
+    personal.save_rule(con, me, i, f, every, date)
+    personal.run(con, today(), now())
+    return None
 
 
 def save_recurring(con, i, b, user):
@@ -904,7 +973,7 @@ def clean_wealth(b):
     fields = {"name": v_text(b.get("name")), "kind": kind, "shared": b.get("shared", False), "emergency": int(bool(b.get("emergency")) and kind in ("account", "deposit", "investment")),
               "day": v_int(b.get("day"), 1, 31, "Day it is charged") if payment else None,
               "until": clean_day(b["until"], far=True) if kind == "deposit" and b.get("until") else None, "note": v_text(b.get("note"), "Note", False, 120)}
-    return fields, {"date": clean_day(b.get("date")), "amount": v_cents(b.get("amount"), "Value"), "rate": rate, "payment": payment}
+    return fields, {"date": clean_day(b.get("date")), "amount": v_cents(b.get("amount"), "Value", neg=kind == "account"), "rate": rate, "payment": payment}
 
 
 def save_wealth(con, user, i, b):
@@ -929,6 +998,8 @@ def change_portfolio(con, method, item, what, i, b, user):
     w = wealth.find(con, user["id"], item)
     if w["kind"] != "investment":
         raise UserError("Invalid request")
+    if i and what == "ops":
+        personal.free(con, "op", i)
     if method == "DELETE" and i:
         if what == "ops":
             return portfolio.delete_op(con, item, i)
@@ -1013,6 +1084,8 @@ def change_portfolio(con, method, item, what, i, b, user):
 
 def delete(con, kind, i):
     exists(con, kind, i)
+    if kind in HALVES:
+        personal.free(con, HALVES[kind], i)
     if kind == "categories":
         used = sum(con.execute(q, (i,)).fetchone()[0] for q in ("SELECT COUNT(*) FROM tx WHERE cat=?",
                    "SELECT COUNT(*) FROM transfers WHERE src=?", "SELECT COUNT(*) FROM transfers WHERE dst=?"))
@@ -1225,6 +1298,16 @@ class H(BaseHTTPRequestHandler):
             if method == "PUT" and path == "/api/settings":
                 save_settings(con, b)
                 return self.done(con)
+            m = re.fullmatch(r"/api/own/(moves|rules|labels)(?:/([0-9]{1,12}))?", path)
+            if m and (method, m.group(2) is None) in (("POST", True), ("PUT", False), ("DELETE", False)) and (method, m.group(1)) != ("POST", "rules"):
+                what, i = m.group(1), m.group(2) and int(m.group(2))
+                if method != "DELETE":
+                    return self.done(con, id=save_personal(con, user, what, i, b))
+                if what == "rules":
+                    personal.mine(con, "own_rules", user["id"], i)
+                    con.execute("DELETE FROM own_rules WHERE id=?", (i,))
+                    return self.done(con)
+                return self.done(con, result=(personal.delete if what == "moves" else personal.delete_label)(con, user["id"], i))
             m = re.fullmatch(r"/api/recurring(?:/([0-9]{1,12}))?", path)
             if m and (method, m.group(1) is None) in (("POST", True), ("PUT", False), ("DELETE", False)):
                 i = m.group(1) and int(m.group(1))
